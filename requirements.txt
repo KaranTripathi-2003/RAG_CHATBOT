@@ -1,0 +1,56 @@
+# Root requirements.txt - for both backend and frontend
+
+# ═══════════════════════════════════════════════════════════
+#  Backend Dependencies
+# ═══════════════════════════════════════════════════════════
+
+# FastAPI
+fastapi==0.111.0
+uvicorn[standard]==0.30.1
+python-multipart==0.0.9
+
+# Auth
+python-jose[cryptography]==3.3.0
+passlib[bcrypt]==1.7.4
+
+# Database
+sqlalchemy==2.0.30
+
+# Pydantic
+pydantic==2.7.1
+pydantic-settings==2.3.0
+
+# LangChain
+langchain==0.2.5
+langchain-community==0.2.5
+langchain-groq==0.1.6
+langchain-chroma==0.1.2
+langchain-text-splitters==0.2.2
+
+# Vector Store
+chromadb==0.5.3
+
+# Document Loaders
+pypdf==4.2.0
+docx2txt==0.8
+beautifulsoup4==4.12.3
+lxml==5.2.2
+
+# Embeddings
+sentence-transformers==3.0.1
+
+# ═══════════════════════════════════════════════════════════
+#  Frontend Dependencies
+# ═══════════════════════════════════════════════════════════
+
+# Streamlit
+streamlit==1.36.0
+
+# HTTP Client
+requests==2.32.3
+
+# ═══════════════════════════════════════════════════════════
+#  Shared Dependencies
+# ═══════════════════════════════════════════════════════════
+
+python-dotenv==1.0.1
