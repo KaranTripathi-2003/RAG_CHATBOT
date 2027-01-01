@@ -144,3 +144,28 @@ def test_redirect_to_a_private_address_is_rejected(monkeypatch):
     monkeypatch.setattr(loader.requests, "get", lambda *a, **k: Redirect())
     with pytest.raises(ValueError, match="Private"):
         load_from_url("http://8.8.8.8/")
+
+
+def test_web_pages_lose_their_menus_but_keep_the_article():
+    menu = "<ul>" + "".join(f"<li><a href='/{i}'>Course {i}</a></li>" for i in range(9)) + "</ul>"
+    article = "<p>Fine-tuning adapts a model. " + "It needs less data. " * 20 + "</p>"
+    points = "<ul><li>Cheaper, as <a href='/x'>shown here</a> in detail</li><li>Faster</li></ul>"
+    page = f"<title>T</title><body><div>{menu}</div><div>Sign in</div><article>{article}{points}</article>"
+    title, text = loader._extract_text(page.encode())
+    assert title == "T"
+    assert "Course" not in text and "Sign in" not in text
+    assert "adapts a model" in text and "shown here" in text and "Faster" in text
+
+
+def test_a_page_of_only_links_is_still_read():
+    _, text = loader._extract_text(b"<ul><li><a>One</a></li><li><a>Two</a></li><li><a>Three</a></li></ul>")
+    assert text == "One\nTwo\nThree"
+
+
+def test_text_before_the_only_main_heading_is_dropped_if_most_of_the_page_follows_it():
+    body = "<h1>Tides</h1><!-- ad --><p>" + "The moon pulls the sea. " * 20 + "</p>"
+    _, text = loader._extract_text(f"<div>Jobs</div><div>Sale</div>{body}".encode())
+    assert text.startswith("Tides\nThe moon") and "ad" not in text.split()
+
+    _, text = loader._extract_text(f"<p>{'Important opening. ' * 20}</p><h1>Notes</h1><p>Short.</p>".encode())
+    assert "Important opening." in text and "Short." in text
