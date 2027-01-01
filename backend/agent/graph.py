@@ -47,6 +47,7 @@ logger = logging.getLogger(__name__)
 
 # Named because the library's automatic choice often returns nothing.
 WEB_ENGINES = ("duckduckgo", "bing", "brave")
+MAX_MEMORY_LENGTH = 200
 MAX_TABLES = 3  # tables one query may use
 RESEARCH_EXTRA = 2  # questions the review may add
 RESEARCH_KEEP = 4  # passages kept per research question
@@ -59,6 +60,8 @@ class Plan(BaseModel):
     queries: list[str] = Field(default_factory=list)
     documents: list[int] = Field(default_factory=list)
     calculate: bool = False
+    remember: list[str] = Field(default_factory=list)
+    forget: list[int] = Field(default_factory=list)  # positions in the list it was shown
 
 
 class TableQuery(BaseModel):
@@ -116,6 +119,7 @@ class State(TypedDict, total=False):
     library: list[dict]  # the documents in scope: {"doc_id", "name"}
     doc_ids: list[str] | None  # None searches everything the user has
     allow_web: bool
+    memories: list[dict]  # {"id", "text"}; new ones have no id until they are saved
     deep: bool  # research in several steps and write a report
     # Working memory
     route: str
@@ -143,6 +147,8 @@ class State(TypedDict, total=False):
     answer: str
     grounded: str
     followups: list[str]
+    remember: list[str]
+    forget: list[int]  # ids
     steps: Annotated[list[dict], operator.add]
 
 
@@ -170,7 +176,8 @@ def plan(state: State) -> dict:
     library = state["library"]
     original = state["original_question"]
     result = llm.decide(
-        prompts.plan(original, state["history"], library, state["allow_web"]), Plan
+        prompts.plan(original, state["history"], library, state["allow_web"], state["memories"]),
+        Plan,
     ) or Plan()
 
     route = result.route
@@ -189,7 +196,20 @@ def plan(state: State) -> dict:
         "chat": "Replying directly",
     }
     detail = "; ".join(queries) if route in {"documents", "web"} else ""
+
+    memories = state["memories"]
+    dropped = [m for n, m in enumerate(memories, start=1) if n in result.forget]
+    known = {m["text"].casefold() for m in memories if m not in dropped}
+    remember = [
+        text[:MAX_MEMORY_LENGTH] for text in _clean_queries(result.remember, 3)
+        if text.casefold() not in known
+    ]
+    noted = _step("forget", "Forgot", "; ".join(m["text"] for m in dropped)) if dropped else []
+    noted += _step("remember", "Remembered for every chat", "; ".join(remember)) if remember else []
     return {
+        "memories": [m for m in memories if m not in dropped] + [{"text": t} for t in remember],
+        "remember": remember,
+        "forget": [m["id"] for m in dropped],
         "route": route,
         "question": question,
         "queries": queries,
@@ -199,7 +219,7 @@ def plan(state: State) -> dict:
         "documents": [],
         "rewrites": 0,
         "regenerations": 0,
-        "steps": _step("plan", titles[route], detail),
+        "steps": _step("plan", titles[route], detail) + noted,
     }
 
 
@@ -444,7 +464,8 @@ def _stream(prompt: str, writer: StreamWriter) -> str:
 def chat(state: State, writer: StreamWriter) -> dict:
     text = _stream(
         prompts.chat(
-            state["original_question"], state["history"], state["library"], state["allow_web"]
+            state["original_question"], state["history"], state["library"], state["allow_web"],
+            state["memories"],
         ),
         writer,
     )
@@ -460,13 +481,15 @@ def generate(state: State, writer: StreamWriter) -> dict:
     if feedback:
         writer({"type": "reset"})
     findings = state.get("findings")
+    note = prompts.report_note(findings) if findings else (
+        state.get("note", "") + state.get("calculations", "")
+    )
     prompt = prompts.answer(
         state["question"],
         state["original_question"],
         state["history"],
         docs,
-        prompts.report_note(findings) if findings
-        else state.get("note", "") + state.get("calculations", ""),
+        note + prompts.memory_note(state["memories"]),
         feedback,
     )
     text = normalize_citations(_stream(prompt, writer), len(docs))
@@ -627,6 +650,7 @@ def run_agent(
     doc_ids: list[str] | None = None,
     allow_web: bool = False,
     deep: bool = False,
+    memories: list[dict] | None = None,
 ) -> Iterator[dict]:
     """Answer a question, yielding events as the agent works.
 
@@ -641,6 +665,7 @@ def run_agent(
         "doc_ids": doc_ids or None,
         "allow_web": allow_web and WEB_SEARCH_ENABLED,
         "deep": deep,
+        "memories": memories or [],
     }
     stream = AGENT.stream(state, {"recursion_limit": 60}, stream_mode=["custom", "updates"])
     steps: list[dict] = []
@@ -661,4 +686,6 @@ def run_agent(
         "steps": steps,
         "grounded": result["grounded"],
         "followups": result.get("followups", []),
+        "remember": result.get("remember", []),
+        "forget": result.get("forget", []),
     }

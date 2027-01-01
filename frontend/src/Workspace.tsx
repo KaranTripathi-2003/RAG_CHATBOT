@@ -6,8 +6,9 @@ import {
 import { Chat } from "./Chat";
 import { Guide } from "./Guide";
 import { Library } from "./Library";
+import { Memory } from "./Memory";
 import { Panel, type Tab } from "./Panel";
-import { Sidebar } from "./Sidebar";
+import { Sidebar, type View } from "./Sidebar";
 import { applyTheme, savedTheme } from "./theme";
 
 const COLLAPSED_KEY = "ask-my-notes-sidebar-hidden";
@@ -37,6 +38,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   const [health, setHealth] = useState<Health | null>(null);
   const [allowWeb, setAllowWeb] = useState(false);
   const [deep, setDeep] = useState(false);
+  const [view, setView] = useState<View>("chat");
   const [error, setError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(localStorage.getItem(COLLAPSED_KEY) === "true");
@@ -98,6 +100,11 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
 
   function open(id: string | null) {
     setCurrent(id);
+    show("chat");
+  }
+
+  function show(next: View) {
+    setView(next);
     setError("");
     setMenuOpen(false);
   }
@@ -111,12 +118,15 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   function tryQuestion(question: string) {
     setDrafts((old) => ({ ...old, [current ?? "new"]: question }));
     if (window.innerWidth < WIDE) setPanelOpen(false); // it covers the question box
-    document.getElementById("question")?.focus();
+    setView("chat");
+    // The question box may only now be appearing.
+    setTimeout(() => document.getElementById("question")?.focus());
   }
 
   function askNow(question: string, doc?: string) {
     if (pending[current ?? "new"] || !loaded) return tryQuestion(question);
     if (window.innerWidth < WIDE) setPanelOpen(false);
+    setView("chat");
     // Asking about a document that is not ticked would find nothing, so search them all again.
     const within = doc && scope.size && !scope.has(doc) ? new Set<string>() : scope;
     setScope(within);
@@ -210,7 +220,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   // One question from each document first, then their second ones.
   const starters = [0, 1, 2].flatMap((n) => docs.flatMap((d) => d.questions[n] ?? [])).slice(0, 3);
   const key = current ?? "new";
-  const title = sessions.find((s) => s.session_id === current)?.title ?? "New chat";
+  const title = view === "memory" ? "Memory" : sessions.find((s) => s.session_id === current)?.title ?? "New chat";
   return (
     <div className={collapsed ? "workspace collapsed" : "workspace"}>
       {menuOpen && <div className="backdrop" onClick={() => setMenuOpen(false)} />}
@@ -218,6 +228,8 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
         user={user}
         sessions={sessions}
         current={current}
+        view={view}
+        onView={show}
         open={menuOpen}
         onSelect={open}
         onDelete={removeSession}
@@ -276,7 +288,9 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
             <PanelRight size={18} />
           </button>
         </header>
-        <Chat
+        {view !== "chat" && error && <p className="alert page-alert" role="alert">{error}</p>}
+        {view === "memory" && <Memory onTry={tryQuestion} onError={fail} />}
+        {view === "chat" && <Chat
           key={key}
           messages={current ? messages[current] : []}
           pending={pending[key]}
@@ -297,7 +311,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
           setDeep={setDeep}
           openDocuments={() => openPanel("documents")}
           onSourceOpened={markSourceOpened}
-        />
+        />}
       </div>
       {panelOpen && <div className="backdrop panel-backdrop" onClick={() => setPanelOpen(false)} />}
       <Panel

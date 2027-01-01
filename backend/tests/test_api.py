@@ -177,3 +177,38 @@ def test_csv_rows_can_be_calculated_and_are_deleted_with_the_file(client, model)
     client.delete(f"/api/documents/{doc_id}")
     with SessionLocal() as db:
         assert db.get(DocumentTable, doc_id) is None
+
+
+def test_memories_last_across_chats_until_replaced_or_deleted(client, new_client, model):
+    def say(text, *replies):
+        model.script(*replies)
+        body = {"question": text, "session_id": new_session(client)}
+        return client.post("/api/query", json=body).json()
+
+    upload(client)
+    reply = say("Always answer in Hindi",
+                {"route": "chat", "remember": ["Wants answers in Hindi", " "]}, "I will.")
+    assert reply["steps"][1]["detail"] == "Wants answers in Hindi"
+    assert "- Wants answers in Hindi" in model.prompts[1]  # so the reply can confirm it
+
+    say("What?", *ANSWER)  # a different chat
+    assert "- Wants answers in Hindi" in model.prompts[2]
+    say("English from now on",
+        {"route": "chat", "remember": ["Wants answers in English"], "forget": [1, 9]}, "Sure.")
+    (memory,) = client.get("/api/memories").json()
+    assert memory["text"] == "Wants answers in English"
+
+    stranger = new_client()
+    assert stranger.get("/api/memories").json() == []
+    assert stranger.delete(f"/api/memories/{memory['id']}").status_code == 404
+    assert client.delete(f"/api/memories/{memory['id']}").status_code == 200
+    assert client.get("/api/memories").json() == []
+
+
+def test_only_the_newest_memories_are_kept(client, model, monkeypatch):
+    monkeypatch.setattr(config, "MAX_MEMORIES", 2)
+    session = new_session(client)
+    for remember in (["a", "b"], ["c", "C", "B"]):
+        model.script({"route": "chat", "remember": remember}, "Ok.")
+        client.post("/api/query", json={"question": "?", "session_id": session})
+    assert [m["text"] for m in client.get("/api/memories").json()] == ["C", "c"]

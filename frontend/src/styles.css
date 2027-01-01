@@ -98,6 +98,11 @@ button.cite:hover { box-shadow: 0 0 0 1.5px var(--amber-line); }
 .sidebar :focus-visible { outline-color: #9db8ff; }
 .new-chat { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; margin: 18px 0 8px; border-radius: 10px; background: #2f63e6; color: #fff; font-weight: 600; flex: none; }
 .new-chat:hover { background: #4474ee; }
+.places { display: grid; gap: 2px; flex: none; }
+.places button { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 0 10px; border-radius: 8px; font-size: 0.9rem; }
+.places button:hover, .places [aria-current] { background: var(--navy-raised); }
+.places [aria-current] { font-weight: 600; }
+.places svg { color: var(--navy-muted); }
 .sidebar nav { flex: 1; min-height: 0; overflow-y: auto; scrollbar-color: var(--navy-line) transparent; }
 .sidebar nav h2 { padding: 16px 10px 6px; font-size: 0.8125rem; font-weight: 500; color: var(--navy-muted); }
 .sidebar nav > p { padding: 16px 10px; font-size: 0.875rem; color: var(--navy-muted); }
@@ -326,3 +331,16 @@ details[open] > summary svg { transform: rotate(90deg); }
 .overview [role="status"] svg { vertical-align: -3px; margin-right: 4px; }
 .ask { padding: 8px 12px; border-radius: 8px; background: var(--blue-tint); color: var(--text); font-weight: 500; }
 .ask:hover { box-shadow: 0 0 0 1px var(--blue); }
+
+/* Pages that take the place of the chat */
+.page { flex: 1; min-height: 0; overflow-y: auto; }
+.page .column { max-width: 680px; padding-top: 44px; padding-bottom: 44px; }
+.page h2 { font-size: 1.625rem; line-height: 1.25; letter-spacing: -0.02em; font-weight: 680; text-wrap: balance; }
+.page h2 + p { margin-top: 8px; color: var(--muted); }
+.page h3 { margin: 32px 0 0; font-size: 1rem; }
+.page-alert { margin: 16px 24px 0; }
+.memories { display: grid; gap: 8px; margin-top: 24px; padding: 0; list-style: none; }
+.memories li { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); }
+.memories li > svg { color: var(--blue); }
+.memories span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.memories .delete { opacity: 1; }

@@ -58,6 +58,15 @@ class DocumentTable(Base):
     rows = Column(JSON, nullable=False)
 
 
+class Memory(Base):
+    """A lasting preference or fact the user told the assistant."""
+    __tablename__ = "memories"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    text = Column(String, nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+
+
 class ChatSession(Base):
     __tablename__ = "chat_sessions"
     id = Column(Integer, primary_key=True, index=True)

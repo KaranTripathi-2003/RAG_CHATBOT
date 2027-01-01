@@ -32,6 +32,7 @@ from database import (
     ChatSession,
     Document,
     DocumentTable,
+    Memory,
     SessionLocal,
     User,
     get_db,
@@ -334,7 +335,37 @@ def delete_session(
     return {"message": "Session deleted"}
 
 
+# ── Memory ───────────────────────────────────────────────────────────────────
+
+
+@router.get("/memories")
+def list_memories(user_id: str = Depends(get_current_user), db: Session = Depends(get_db)):
+    memories = db.query(Memory).filter(Memory.user_id == int(user_id)).order_by(Memory.id.desc())
+    return [{"id": m.id, "text": m.text} for m in memories]
+
+
+@router.delete("/memories/{memory_id}")
+def delete_memory(
+    memory_id: int, user_id: str = Depends(get_current_user), db: Session = Depends(get_db)
+):
+    mine = db.query(Memory).filter(Memory.user_id == int(user_id), Memory.id == memory_id)
+    if not mine.delete():
+        raise HTTPException(404, "Memory not found")
+    db.commit()
+    return {"message": "Memory deleted"}
+
+
 # ── Questions ────────────────────────────────────────────────────────────────
+
+
+def update_memories(user_id: str, remember: list[str], forget: list[int], db: Session) -> None:
+    mine = db.query(Memory).filter(Memory.user_id == int(user_id))
+    mine.filter(Memory.id.in_(forget)).delete()
+    db.add_all(Memory(user_id=int(user_id), text=text) for text in remember)
+    db.flush()
+    # Every memory goes into every prompt, so let the oldest go once there are many.
+    for old in mine.order_by(Memory.id.desc()).offset(config.MAX_MEMORIES):
+        db.delete(old)
 
 
 def answer_events(request: QueryRequest, user_id: str) -> Iterator[dict]:
@@ -359,11 +390,15 @@ def answer_events(request: QueryRequest, user_id: str) -> Iterator[dict]:
         )
         for d in library:
             d["columns"] = columns.get(d["doc_id"])
+        memories = [
+            {"id": m.id, "text": m.text}
+            for m in db.query(Memory).filter(Memory.user_id == int(user_id)).order_by(Memory.id)
+        ]
         db.rollback()  # do not hold a read transaction open while the model works
 
         for event in run_agent(
             request.question, user_id, library, history, request.doc_ids, request.allow_web,
-            request.deep,
+            request.deep, memories,
         ):
             if event["type"] == "final":
                 session = get_session(request.session_id, user_id, db)
@@ -378,6 +413,7 @@ def answer_events(request: QueryRequest, user_id: str) -> Iterator[dict]:
                         followups=event["followups"],
                     ),
                 ]
+                update_memories(user_id, event.pop("remember"), event.pop("forget"), db)
                 db.commit()
             yield event
 
