@@ -113,6 +113,7 @@ export function Chat(props: Props) {
         {voice.problem && <p className="alert voice-problem" role="alert">{voice.problem}</p>}
         <form className="composer" onSubmit={submit}>
           <textarea
+            id="question"
             aria-label="Your question"
             placeholder={voice.listening ? "Listening. Speak your question" : "Ask a question about your documents"}
             rows={1}

@@ -40,6 +40,10 @@ flowchart TD
 The interface shows each step as it happens, streams the answer, and links every citation to the
 passage it came from.
 
+**Guide:** the compass opens an interactive guide, with first steps that tick themselves off, example
+questions, and an animation of how the agent works. New users are pointed to it. If you change the
+workflow in `backend/agent/graph.py`, update the examples in `frontend/src/Guide.tsx` to match.
+
 **Voice:** click the microphone to speak a question, or **Listen** to hear an answer. This uses the
 browser's Web Speech API. Chrome and Edge support both; where a browser lacks one, its button is
 hidden. The microphone only works on `localhost` or over HTTPS.

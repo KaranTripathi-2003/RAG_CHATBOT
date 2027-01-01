@@ -220,3 +220,29 @@ test("the sidebar can be hidden, and stays hidden after a reload", async () => {
   await userEvent.click(await screen.findByRole("button", { name: "Show sidebar" }));
   expect(hidden()).toBe(false);
 });
+
+test("a new user is pointed to the guide once, and its examples fill the question box", async () => {
+  mockApi({});
+  const first = render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "Show me around" }));
+  expect(screen.queryByText("New here?")).toBeNull();
+  expect(screen.getByText("1 of 3 done")).toBeTruthy(); // the mock account has a document
+
+  await userEvent.click(screen.getByRole("button", { name: 'Summarize "bio.pdf" in 5 bullet points' }));
+  const box = screen.getByLabelText("Your question") as HTMLTextAreaElement;
+  expect(box.value).toBe('Summarize "bio.pdf" in 5 bullet points');
+  expect(document.activeElement).toBe(box);
+
+  first.unmount();
+  render(<App />);
+  await screen.findByRole("checkbox", { name: "Search only bio.pdf" });
+  expect(screen.queryByText("New here?")).toBeNull();
+});
+
+test("someone who already has chats is not treated as new", async () => {
+  const chat = { session_id: "s1", title: "Old chat", created_at: "2026-01-01T00:00:00" };
+  mockApi({ "GET /sessions": () => Response.json([chat]) });
+  render(<App />);
+  await screen.findByText("Old chat");
+  expect(screen.queryByText("New here?")).toBeNull();
+});

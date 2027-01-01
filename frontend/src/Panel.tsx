@@ -1,8 +1,8 @@
-import { X } from "lucide-react";
+import { Compass, X } from "lucide-react";
 import { useEffect, useRef, type ReactNode } from "react";
 import type { Source } from "./api";
 
-export type Tab = "documents" | "sources";
+export type Tab = "documents" | "sources" | "guide";
 /** The sources on show, and which one was clicked. */
 export type Shown = { sources: Source[]; active: number | null };
 
@@ -13,10 +13,11 @@ type Props = {
   onClose: () => void;
   docCount: number;
   shown: Shown;
+  guide: ReactNode;
   children: ReactNode; // the document library
 };
 
-export function Panel({ open, tab, setTab, onClose, docCount, shown, children }: Props) {
+export function Panel({ open, tab, setTab, onClose, docCount, shown, guide, children }: Props) {
   // Hidden rather than removed, so uploads keep their progress while the panel is closed.
   return (
     <aside className="panel" aria-label="Documents and sources" hidden={!open}>
@@ -28,6 +29,15 @@ export function Panel({ open, tab, setTab, onClose, docCount, shown, children }:
           <button role="tab" aria-selected={tab === "sources"} onClick={() => setTab("sources")}>
             Sources <span>{shown.sources.length}</span>
           </button>
+          <button
+            role="tab"
+            aria-selected={tab === "guide"}
+            aria-label="Guide"
+            title="How to use this app"
+            onClick={() => setTab("guide")}
+          >
+            <Compass size={18} aria-hidden />
+          </button>
         </div>
         <button className="icon" aria-label="Close panel" onClick={onClose}><X size={18} /></button>
       </div>
@@ -35,6 +45,8 @@ export function Panel({ open, tab, setTab, onClose, docCount, shown, children }:
       <div className="panel-body" role="tabpanel" hidden={tab !== "sources"}>
         <SourceList shown={shown} />
       </div>
+      {/* Only present while visible, so its animation starts when the user opens it */}
+      {open && tab === "guide" && <div className="panel-body" role="tabpanel">{guide}</div>}
     </aside>
   );
 }

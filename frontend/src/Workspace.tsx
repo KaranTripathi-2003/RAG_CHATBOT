@@ -1,9 +1,10 @@
-import { Menu, Moon, PanelLeftOpen, PanelRight, Sun } from "lucide-react";
+import { Compass, Menu, Moon, PanelLeftOpen, PanelRight, Sun, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError, api, ask, type Doc, type Health, type Message, type Session, type Source, type Step, type User,
 } from "./api";
 import { Chat } from "./Chat";
+import { Guide } from "./Guide";
 import { Library } from "./Library";
 import { Panel, type Shown, type Tab } from "./Panel";
 import { Sidebar } from "./Sidebar";
@@ -15,6 +16,16 @@ const WIDE = 1100; // below this the panel covers the chat, so it starts closed
 
 /** A question being answered. Kept per chat, so switching chats does not lose the answer. */
 export type Pending = { question: string; steps: Step[]; text: string; controller: AbortController };
+
+/** A yes that is remembered in this browser. */
+function useFlag(key: string): [boolean, () => void] {
+  const [on, setOn] = useState(localStorage.getItem(key) === "true");
+  const mark = () => {
+    localStorage.setItem(key, "true");
+    setOn(true);
+  };
+  return [on, mark];
+}
 
 export function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -33,6 +44,10 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   const [tab, setTab] = useState<Tab>("documents");
   const [shown, setShown] = useState<Shown>(NO_SOURCES);
   const [theme, setTheme] = useState(savedTheme);
+  const [sessionsLoaded, setSessionsLoaded] = useState(false);
+  // Remembered per account, since several people may share a browser.
+  const [guideSeen, markGuideSeen] = useFlag(`ask-my-notes-guide-seen-${user.id}`);
+  const [sourceOpened, markSourceOpened] = useFlag(`ask-my-notes-source-opened-${user.id}`);
   const controllers = useRef(new Set<AbortController>());
 
   const fail = useCallback(
@@ -43,7 +58,14 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
     [onLogout],
   );
 
-  const refreshSessions = useCallback(() => api.sessions().then(setSessions).catch(fail), [fail]);
+  const refreshSessions = useCallback(async () => {
+    try {
+      setSessions(await api.sessions());
+      setSessionsLoaded(true);
+    } catch (e) {
+      fail(e);
+    }
+  }, [fail]);
   const refreshDocs = useCallback(async () => {
     try {
       const list = await api.documents();
@@ -80,17 +102,25 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
     setError("");
     setMenuOpen(false);
     setShown(NO_SOURCES); // they belong to an answer in the previous chat
-    setTab("documents");
+    setTab((old) => (old === "sources" ? "documents" : old));
   }
 
   function openPanel(next: Tab) {
+    if (next === "guide") markGuideSeen();
     setTab(next);
     setPanelOpen(true);
   }
 
   function showSources(sources: Source[], active: number) {
     setShown({ sources, active });
+    markSourceOpened();
     openPanel("sources");
+  }
+
+  function tryQuestion(question: string) {
+    setDrafts((old) => ({ ...old, [current ?? "new"]: question }));
+    if (window.innerWidth < WIDE) setPanelOpen(false); // it covers the question box
+    document.getElementById("question")?.focus();
   }
 
   function collapse(hide: boolean) {
@@ -207,6 +237,23 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
             </button>
           )}
           <h1>{title}</h1>
+          <div className="guide-button">
+            <button
+              className="icon"
+              aria-label="How to use this app"
+              title="How to use this app"
+              onClick={() => (panelOpen && tab === "guide" ? setPanelOpen(false) : openPanel("guide"))}
+            >
+              <Compass size={19} />
+            </button>
+            {sessionsLoaded && !sessions.length && !guideSeen && (
+              <div className="pointer" role="note">
+                <p><strong>New here?</strong> Follow the compass to learn how to use the app.</p>
+                <button className="link" onClick={() => openPanel("guide")}>Show me around</button>
+                <button className="icon" aria-label="Dismiss" onClick={markGuideSeen}><X size={15} /></button>
+              </div>
+            )}
+          </div>
           <button
             className="icon"
             aria-label={theme === "dark" ? "Use light mode" : "Use dark mode"}
@@ -249,10 +296,22 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
       <Panel
         open={panelOpen}
         tab={tab}
-        setTab={setTab}
+        setTab={openPanel}
         onClose={() => setPanelOpen(false)}
         docCount={docs.length}
         shown={shown}
+        guide={
+          <Guide
+            done={{
+              added: docs.length > 0,
+              asked: sessions.some((s) => s.title !== "New Chat"), // renamed after the first answer
+              opened: sourceOpened,
+            }}
+            firstDocument={docs[0]?.name}
+            onAdd={() => openPanel("documents")}
+            onTry={tryQuestion}
+          />
+        }
       >
         <Library docs={docs} scope={scope} setScope={setScope} refresh={refreshDocs} onError={fail} />
       </Panel>
