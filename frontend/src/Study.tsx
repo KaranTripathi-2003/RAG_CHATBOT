@@ -139,6 +139,7 @@ export function Study({ docs, openDocuments }: Props) {
         >
           <textarea
             autoFocus
+            hidden={marked !== null && !reply.trim()}
             aria-label="Your answer"
             placeholder="Answer in your own words"
             rows={3}

@@ -262,7 +262,8 @@ Write, in the language of the document:
   what they would learn, like "Bees lose their way when exposed to common pesticides", instead of
   listing topics, like "Covers bees and pesticides".
 - "questions": 3 different questions a reader would want answered, which these passages answer.
-  Each must be under 12 words and name its topic, so that it makes sense on its own.
+  Write them the way a person would ask, under 12 words, and name the subject inside the question,
+  like "Why do pesticides confuse bees?", so that it makes sense on its own.
 
 Reply with JSON only:
 {{"summary": "...", "questions": ["...", "...", "..."]}}"""
