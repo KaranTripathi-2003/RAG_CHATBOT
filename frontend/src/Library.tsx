@@ -1,5 +1,5 @@
-import { Link, Upload } from "lucide-react";
-import { useState, type SubmitEvent } from "react";
+import { FileSpreadsheet, FileText, Globe, LoaderCircle, Plus, UploadCloud } from "lucide-react";
+import { useState, type DragEvent, type SubmitEvent } from "react";
 import { api, type Doc } from "./api";
 import { DeleteButton } from "./DeleteButton";
 
@@ -11,38 +11,52 @@ type Props = {
   onError: (e: unknown) => void;
 };
 
+function DocIcon({ doc }: { doc: Doc }) {
+  if (doc.kind === "url") return <Globe size={18} aria-hidden />;
+  if (doc.name.toLowerCase().endsWith(".csv")) return <FileSpreadsheet size={18} aria-hidden />;
+  return <FileText size={18} aria-hidden />;
+}
+
 export function Library({ docs, scope, setScope, refresh, onError }: Props) {
   const [busy, setBusy] = useState("");
   const [problems, setProblems] = useState<string[]>([]);
   const [url, setUrl] = useState("");
+  const [dragging, setDragging] = useState(false);
 
   async function upload(files: File[]) {
     const failed: string[] = [];
-    for (const file of files) {
-      setBusy(`Indexing ${file.name}…`);
+    setProblems([]);
+    for (const [i, file] of files.entries()) {
+      setBusy(`Indexing ${file.name}${files.length > 1 ? ` (${i + 1} of ${files.length})` : ""}`);
       try {
         await api.upload(file);
+        await refresh();
       } catch (e) {
         failed.push(`${file.name}: ${(e as Error).message}`);
       }
     }
     setProblems(failed);
     setBusy("");
-    await refresh();
   }
 
   async function addUrl(event: SubmitEvent) {
     event.preventDefault();
-    setBusy("Reading the page…");
+    setBusy("Reading the page");
     setProblems([]);
     try {
       await api.addUrl(url);
       setUrl("");
+      await refresh();
     } catch (e) {
       setProblems([(e as Error).message]);
     }
     setBusy("");
-    await refresh();
+  }
+
+  function drop(event: DragEvent) {
+    event.preventDefault();
+    setDragging(false);
+    if (!busy && event.dataTransfer.files.length) upload([...event.dataTransfer.files]);
   }
 
   function toggle(id: string) {
@@ -61,27 +75,26 @@ export function Library({ docs, scope, setScope, refresh, onError }: Props) {
   }
 
   return (
-    <section className="library" aria-label="Documents">
-      <h2>Documents</h2>
-      <p className="muted small">
-        {scope.size ? `Searching ${scope.size} of ${docs.length}` : "Searching all. Tick some to narrow it."}
-      </p>
-      <div className="doc-list">
-        {docs.map((d) => (
-          <div key={d.doc_id} className="row">
-            <label className="row-main" title={d.name}>
-              <input type="checkbox" checked={scope.has(d.doc_id)} onChange={() => toggle(d.doc_id)} />
-              <span>{d.name}</span>
-            </label>
-            <DeleteButton label={d.name} onDelete={() => remove(d.doc_id)} />
-          </div>
-        ))}
-      </div>
-      <label className={busy ? "upload disabled" : "upload"}>
-        <Upload size={15} /> Upload files
+    <div className="library">
+      <label
+        className={`dropzone${dragging ? " dragging" : ""}${busy ? " busy" : ""}`}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={drop}
+      >
+        {busy ? <LoaderCircle size={22} className="spin" aria-hidden /> : <UploadCloud size={22} aria-hidden />}
+        {busy ? (
+          <span role="status">{busy}</span>
+        ) : (
+          <span><strong>Choose files</strong> or drop them here<small>PDF, Word, text, Markdown or CSV</small></span>
+        )}
         <input
           type="file"
           multiple
+          aria-label="Choose files to upload"
           accept=".pdf,.docx,.txt,.md,.csv"
           disabled={Boolean(busy)}
           onChange={(e) => {
@@ -96,16 +109,44 @@ export function Library({ docs, scope, setScope, refresh, onError }: Props) {
           type="url"
           required
           aria-label="Web page address"
-          placeholder="https:// web page"
+          placeholder="Or paste a web page link"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
         />
-        <button className="icon" aria-label="Add web page" disabled={Boolean(busy)}>
-          <Link size={15} />
+        <button className="icon" aria-label="Add web page" title="Add web page" disabled={Boolean(busy)}>
+          <Plus size={18} />
         </button>
       </form>
-      {busy && <p className="small" role="status">{busy}</p>}
-      {problems.map((p) => <p key={p} className="error small" role="alert">{p}</p>)}
-    </section>
+      {problems.map((p) => <p key={p} className="alert" role="alert">{p}</p>)}
+
+      {docs.length > 0 && (
+        <>
+          <div className="scope-line">
+            <span>{scope.size ? `Searching ${scope.size} of ${docs.length}` : "Searching all documents"}</span>
+            {scope.size > 0 && <button className="link" onClick={() => setScope(new Set())}>Search all</button>}
+          </div>
+          <ul className="docs">
+            {docs.map((d) => (
+              <li key={d.doc_id} className={scope.has(d.doc_id) ? "doc selected" : "doc"}>
+                <label title={d.name}>
+                  <input
+                    type="checkbox"
+                    aria-label={`Search only ${d.name}`}
+                    checked={scope.has(d.doc_id)}
+                    onChange={() => toggle(d.doc_id)}
+                  />
+                  <DocIcon doc={d} />
+                  <span>
+                    {d.name}
+                    <small>{d.chunks === 1 ? "1 section" : `${d.chunks} sections`}</small>
+                  </span>
+                </label>
+                <DeleteButton label={d.name} onDelete={() => remove(d.doc_id)} />
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
   );
 }

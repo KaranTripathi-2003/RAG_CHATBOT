@@ -1,7 +1,7 @@
-import { ArrowUp, Globe, Square } from "lucide-react";
+import { ArrowUp, Files, Globe, ListTree, Scale, Square, UploadCloud } from "lucide-react";
 import { useEffect, useRef, type SubmitEvent } from "react";
 import type { Message } from "./api";
-import { Answer, Steps } from "./Answer";
+import { Answer, LiveAnswer, type ShowSources } from "./Answer";
 import type { Pending } from "./Workspace";
 
 type Props = {
@@ -17,9 +17,15 @@ type Props = {
   webAvailable: boolean;
   allowWeb: boolean;
   setAllowWeb: (on: boolean) => void;
+  openDocuments: () => void;
+  onShow: ShowSources;
 };
 
-const SUGGESTIONS = ["Summarize my documents", "What are the key terms I should know?"];
+const SUGGESTIONS = [
+  { icon: Files, text: "Summarize my documents" },
+  { icon: ListTree, text: "List the key terms and what they mean" },
+  { icon: Scale, text: "Compare the main ideas in my documents" },
+];
 
 export function Chat(props: Props) {
   const { messages, pending, draft, setDraft, send, error, notice } = props;
@@ -52,79 +58,89 @@ export function Chat(props: Props) {
           follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
         }}
       >
-        <div className="column">
-          {notice && <p className="notice">{notice}</p>}
+        <div className={empty ? "column empty" : "column"}>
+          {notice && <p className="warning">{notice}</p>}
           {empty && (
             <div className="welcome">
-              <h2>What would you like to know?</h2>
+              <h2>{props.hasDocs ? "What would you like to know?" : "Add something to ask about"}</h2>
+              <p>
+                {props.hasDocs
+                  ? "Answers come from your documents, with a link to every passage used."
+                  : "Upload lecture notes, reports or articles, then ask questions in plain language."}
+              </p>
               {props.hasDocs ? (
                 <div className="suggestions">
-                  {SUGGESTIONS.map((s) => <button key={s} onClick={() => send(s)}>{s}</button>)}
+                  {SUGGESTIONS.map(({ icon: Icon, text }) => (
+                    <button key={text} onClick={() => send(text)}><Icon size={18} aria-hidden /> {text}</button>
+                  ))}
                 </div>
               ) : (
-                <p className="muted">Upload a file or add a web page from the sidebar to start.</p>
+                <button className="button primary" onClick={props.openDocuments}>
+                  <UploadCloud size={18} aria-hidden /> Add documents
+                </button>
               )}
             </div>
           )}
           {messages?.map((m, i) =>
             m.role === "user"
               ? <div key={i} className="question">{m.content}</div>
-              : <Answer key={i} message={m} />,
+              : <Answer key={i} message={m} onShow={props.onShow} />,
           )}
           {pending && (
             <>
               <div className="question">{pending.question}</div>
-              <div className="answer" aria-busy="true">
-                <Steps steps={pending.steps} live />
-                {pending.text && <div className="streaming">{pending.text}</div>}
-              </div>
+              <LiveAnswer steps={pending.steps} text={pending.text} />
             </>
           )}
-          {error && <p className="error" role="alert">{error}</p>}
+          {error && <p className="alert" role="alert">{error}</p>}
         </div>
       </div>
-      <form className="composer column" onSubmit={submit}>
-        <textarea
-          aria-label="Your question"
-          placeholder="Ask about your documents"
-          rows={2}
-          maxLength={4000}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              submit();
-            }
-          }}
-        />
-        <div className="composer-bar">
-          {props.webAvailable && (
-            <label className="web-toggle" title="Questions may be sent to a public search engine">
-              <input
-                type="checkbox"
-                checked={props.allowWeb}
-                onChange={(e) => props.setAllowWeb(e.target.checked)}
-              />
-              <Globe size={15} /> Allow web search
-            </label>
-          )}
-          {props.scopeCount > 0 && (
-            <span className="muted small">
-              {props.scopeCount === 1 ? "1 document" : `${props.scopeCount} documents`} selected
-            </span>
-          )}
-          {pending ? (
-            <button type="button" className="send" aria-label="Stop" onClick={() => pending.controller.abort()}>
-              <Square size={14} />
+      <div className="column composer-wrap">
+        <form className="composer" onSubmit={submit}>
+          <textarea
+            aria-label="Your question"
+            placeholder="Ask a question about your documents"
+            rows={1}
+            maxLength={4000}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                submit();
+              }
+            }}
+          />
+          <div className="composer-bar">
+            <button type="button" className="tool" onClick={props.openDocuments}>
+              <Files size={16} aria-hidden />
+              {props.scopeCount === 0
+                ? "All documents"
+                : props.scopeCount === 1 ? "1 document" : `${props.scopeCount} documents`}
             </button>
-          ) : (
-            <button className="send" aria-label="Send" disabled={!draft.trim() || !messages}>
-              <ArrowUp size={18} />
-            </button>
-          )}
-        </div>
-      </form>
+            {props.webAvailable && (
+              <button
+                type="button"
+                className="tool"
+                aria-pressed={props.allowWeb}
+                title="When on, questions may be sent to a public search engine"
+                onClick={() => props.setAllowWeb(!props.allowWeb)}
+              >
+                <Globe size={16} aria-hidden /> Web search {props.allowWeb ? "on" : "off"}
+              </button>
+            )}
+            {pending ? (
+              <button type="button" className="send" aria-label="Stop" title="Stop" onClick={() => pending.controller.abort()}>
+                <Square size={14} fill="currentColor" />
+              </button>
+            ) : (
+              <button className="send" aria-label="Send" title="Send" disabled={!draft.trim() || !messages}>
+                <ArrowUp size={19} />
+              </button>
+            )}
+          </div>
+        </form>
+      </div>
     </main>
   );
 }

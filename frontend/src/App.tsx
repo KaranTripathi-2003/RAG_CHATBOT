@@ -36,7 +36,7 @@ export default function App() {
     return (
       <div className="splash">
         <p>{error}</p>
-        <button className="primary" onClick={loadUser}>Try again</button>
+        <button className="button primary" onClick={loadUser}>Try again</button>
       </div>
     );
   }

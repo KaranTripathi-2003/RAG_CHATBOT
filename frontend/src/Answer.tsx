@@ -1,37 +1,42 @@
-import { Check, ChevronRight, LoaderCircle, TriangleAlert } from "lucide-react";
-import { useId, useState } from "react";
+import { Check, ChevronRight, Copy, LoaderCircle, TriangleAlert } from "lucide-react";
+import { useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Message, Source, Step } from "./api";
+import { Logo } from "./Logo";
 
-export function Steps({ steps, live = false }: { steps: Step[]; live?: boolean }) {
-  if (!steps.length && !live) return null;
+export type ShowSources = (sources: Source[], active: number) => void;
+
+function Steps({ steps, live = false }: { steps: Step[]; live?: boolean }) {
   const list = (
     <ol className="steps">
       {steps.map((s, i) => (
         <li key={i}>
-          <Check size={14} aria-hidden />
+          <Check size={15} aria-hidden />
           <span>{s.title}{s.detail && <small>{s.detail}</small>}</span>
         </li>
       ))}
       {live && (
-        <li role="status"><LoaderCircle size={14} className="spin" aria-hidden /><span>Working…</span></li>
+        <li role="status"><LoaderCircle size={15} className="spin" aria-hidden /><span>Working</span></li>
       )}
     </ol>
   );
   if (live) return list;
   return (
     <details className="trace">
-      <summary><ChevronRight size={14} aria-hidden /> How I found this · {steps.length} steps</summary>
+      <summary>
+        <ChevronRight size={15} aria-hidden /> Steps taken: {steps.length}
+      </summary>
       {list}
     </details>
   );
 }
 
 type Node = { type: string; value?: string; url?: string; children?: Node[] };
+const CITE = "#source-";
 
 /** Markdown plugin that turns [1] into a link to source 1. Code is left alone. */
-function remarkCitations({ numbers, prefix }: { numbers: Set<number>; prefix: string }) {
+function remarkCitations(numbers: Set<number>) {
   const visit = (node: Node) => {
     if (node.type === "link" || !node.children) return;
     node.children = node.children.flatMap((child) => {
@@ -43,67 +48,26 @@ function remarkCitations({ numbers, prefix }: { numbers: Set<number>; prefix: st
       return child.value!.split(/\[(\d+)\]/).map((part, i): Node => {
         if (i % 2 === 0) return { type: "text", value: part };
         if (!numbers.has(Number(part))) return { type: "text", value: `[${part}]` };
-        return { type: "link", url: `#${prefix}${part}`, children: [{ type: "text", value: part }] };
+        return { type: "link", url: CITE + part, children: [{ type: "text", value: part }] };
       });
     });
   };
   return visit;
 }
 
-function SourceCard({ source, id, active }: { source: Source; id: string; active: boolean }) {
-  const link = source.url && /^https?:\/\//.test(source.url) ? source.url : null;
+function Prose({ text, sources, onShow }: { text: string; sources: Source[]; onShow: ShowSources }) {
   return (
-    <li id={id} className={active ? "source active" : "source"}>
-      <span className="cite">{source.number}</span>
-      <div>
-        <strong>
-          {link ? <a href={link} target="_blank" rel="noreferrer">{source.source}</a> : source.source}
-        </strong>
-        <span className="muted small">
-          {source.page ? ` Page ${source.page}` : ""}{source.web ? " From the web" : ""}
-        </span>
-        <p>{source.snippet}</p>
-      </div>
-    </li>
-  );
-}
-
-export function Answer({ message }: { message: Message }) {
-  const { content, sources, steps, grounded } = message;
-  const prefix = `source-${useId()}-`;
-  const [active, setActive] = useState<number | null>(null);
-  const [open, setOpen] = useState(false);
-
-  function show(number: number) {
-    setActive(number);
-    setOpen(true);
-    // Wait for the list to open before scrolling to an item in it.
-    requestAnimationFrame(() =>
-      document.getElementById(prefix + number)?.scrollIntoView({ block: "nearest", behavior: "smooth" }),
-    );
-  }
-
-  return (
-    <article className="answer">
-      <Steps steps={steps} />
-      {grounded === "no" && (
-        <p className="warning">
-          <TriangleAlert size={16} aria-hidden /> Some of this may not be supported by your sources. Check it before relying on it.
-        </p>
-      )}
+    <div className="prose">
       <Markdown
-        remarkPlugins={[
-          remarkGfm,
-          [remarkCitations, { numbers: new Set(sources.map((s) => s.number)), prefix }],
-        ]}
+        remarkPlugins={[remarkGfm, [remarkCitations, new Set(sources.map((s) => s.number))]]}
         // An image URL in a malicious document could leak data to another site when it loads.
         disallowedElements={["img"]}
         components={{
           a({ href, children }) {
-            if (href?.startsWith(`#${prefix}`)) {
-              const number = Number(href.slice(prefix.length + 1));
+            if (href?.startsWith(CITE)) {
+              const number = Number(href.slice(CITE.length));
               return (
-                <button className="cite" aria-label={`Show source ${number}`} onClick={() => show(number)}>
+                <button className="cite" aria-label={`Show source ${number}`} onClick={() => onShow(sources, number)}>
                   {children}
                 </button>
               );
@@ -112,18 +76,62 @@ export function Answer({ message }: { message: Message }) {
           },
         }}
       >
-        {content}
+        {text}
       </Markdown>
-      {sources.length > 0 && (
-        <details className="sources" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
-          <summary><ChevronRight size={14} aria-hidden /> Sources · {sources.length}</summary>
-          <ul>
-            {sources.map((s) => (
-              <SourceCard key={s.number} source={s} id={prefix + s.number} active={s.number === active} />
-            ))}
-          </ul>
-        </details>
-      )}
+    </div>
+  );
+}
+
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  async function copy() {
+    await navigator.clipboard.writeText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  }
+  return (
+    <button className="copy" onClick={copy}>
+      {copied ? <Check size={15} aria-hidden /> : <Copy size={15} aria-hidden />} {copied ? "Copied" : "Copy"}
+    </button>
+  );
+}
+
+export function LiveAnswer({ steps, text }: { steps: Step[]; text: string }) {
+  return (
+    <article className="answer" aria-busy="true">
+      <Logo size={30} />
+      <div className="answer-body">
+        <Steps steps={steps} live />
+        {text && <Prose text={text} sources={[]} onShow={() => {}} />}
+      </div>
+    </article>
+  );
+}
+
+export function Answer({ message, onShow }: { message: Message; onShow: ShowSources }) {
+  const { content, sources, steps, grounded } = message;
+  // Several passages often come from one file, so list each file once.
+  const files = [...new Map(sources.map((s) => [s.source, s])).values()];
+  return (
+    <article className="answer">
+      <Logo size={30} />
+      <div className="answer-body">
+        {steps.length > 0 && <Steps steps={steps} />}
+        {grounded === "no" && (
+          <p className="warning">
+            <TriangleAlert size={17} aria-hidden /> Some of this may not be supported by your sources. Check it before relying on it.
+          </p>
+        )}
+        <Prose text={content} sources={sources} onShow={onShow} />
+        <div className="answer-foot">
+          {files.map((s) => (
+            <button key={s.source} className="file" title={s.source} onClick={() => onShow(sources, s.number)}>
+              {s.source}
+            </button>
+          ))}
+          <CopyButton text={content} />
+        </div>
+      </div>
     </article>
   );
 }

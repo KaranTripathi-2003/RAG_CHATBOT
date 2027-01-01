@@ -15,7 +15,7 @@ export type Message = {
   steps: Step[];
   grounded: Grounded;
 };
-export type Session = { session_id: string; title: string };
+export type Session = { session_id: string; title: string; created_at: string };
 export type Doc = { doc_id: string; name: string; kind: "file" | "url"; chunks: number };
 export type User = { id: number; username: string; email: string };
 export type Health = { llm_configured: boolean; web_search: boolean };
@@ -76,7 +76,7 @@ export const api = {
   me: () => json<User>("/auth/me"),
   health: () => json<Health>("/health"),
   sessions: () => json<Session[]>("/sessions"),
-  createSession: () => post<Session>("/sessions/create"),
+  createSession: () => post<{ session_id: string }>("/sessions/create"),
   deleteSession: (id: string) => json(`/sessions/${id}`, { method: "DELETE" }),
   messages: (id: string) => json<Message[]>(`/sessions/${id}/messages`),
   documents: () => json<Doc[]>("/documents"),

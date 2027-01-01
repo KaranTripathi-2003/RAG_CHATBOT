@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Answer } from "./Answer";
 import { readEvents, setToken, type AgentEvent, type Source } from "./api";
 import App from "./App";
+import { groupByAge } from "./Sidebar";
 
 const source: Source = {
   number: 1, source: "bio.pdf", page: 4, url: null, web: false, snippet: "Mitochondria make ATP.",
@@ -40,6 +41,7 @@ function mockApi(routes: Record<string, () => Response>) {
 
 beforeEach(() => {
   setToken("token");
+  window.innerWidth = 1280; // wide enough for the documents panel to start open
   Element.prototype.scrollIntoView = vi.fn(); // jsdom does not implement it
 });
 afterEach(() => {
@@ -57,9 +59,11 @@ test("reads events split at any byte, including inside a character", async () =>
   }
 });
 
-test("citations open their source, and code and unknown numbers stay as text", async () => {
+test("only real citations become buttons, and images are never loaded", async () => {
+  const onShow = vi.fn();
   render(
     <Answer
+      onShow={onShow}
       message={{
         role: "assistant", content: "ATP [1][9] and `a[1]` ![x](http://evil.test/a.png)",
         sources: [source], steps: [], grounded: "yes",
@@ -71,15 +75,23 @@ test("citations open their source, and code and unknown numbers stay as text", a
   expect(screen.getByText("a[1]").tagName).toBe("CODE");
   expect(screen.getByText(/\[9\]/)).toBeTruthy();
   expect(document.querySelector("img")).toBeNull();
-
   await userEvent.click(cites[0]);
-  expect(document.querySelector<HTMLDetailsElement>("details.sources")!.open).toBe(true);
-  expect(document.querySelector(".source.active")?.textContent).toContain("Page 4");
+  expect(onShow).toHaveBeenCalledWith([source], 1);
+});
+
+test("chats are grouped by local day", () => {
+  const at = (date: Date) => date.toISOString().replace("Z", "");
+  const now = new Date(2027, 0, 10, 12);
+  const sessions = [new Date(2027, 0, 10, 0, 5), new Date(2027, 0, 9, 23, 55), new Date(2026, 11, 1)]
+    .map((d, i) => ({ session_id: `${i}`, title: `${i}`, created_at: at(d) }));
+  expect(groupByAge(sessions, now).map(([name, list]) => [name, list.length])).toEqual([
+    ["Today", 1], ["Last 7 days", 1], ["Older", 1],
+  ]);
 });
 
 test("an unsupported answer shows a warning", () => {
   render(
-    <Answer message={{ role: "assistant", content: "Hm", sources: [], steps: [], grounded: "no" }} />,
+    <Answer onShow={() => {}} message={{ role: "assistant", content: "Hm", sources: [], steps: [], grounded: "no" }} />,
   );
   expect(screen.getByText(/may not be supported/)).toBeTruthy();
 });
@@ -97,10 +109,11 @@ test("asks a question in a new chat and shows the corrected answer with its step
       ]), 7)),
   });
   render(<App />);
-  await userEvent.click(await screen.findByRole("checkbox", { name: "bio.pdf" }));
+  await userEvent.click(await screen.findByRole("checkbox", { name: "Search only bio.pdf" }));
   await userEvent.type(screen.getByLabelText("Your question"), "What makes ATP?{Enter}");
 
-  expect(await screen.findByRole("button", { name: "Show source 1" })).toBeTruthy();
+  await userEvent.click(await screen.findByRole("button", { name: "Show source 1" }));
+  expect(document.querySelector(".source.active")?.textContent).toContain("Page 4");
   expect(screen.getByText("What makes ATP?")).toBeTruthy();
   expect(screen.getByText("Planned a document search")).toBeTruthy();
   expect(screen.queryByText(/wrong draft/)).toBeNull();

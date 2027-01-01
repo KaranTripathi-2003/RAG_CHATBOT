@@ -1,11 +1,16 @@
-import { LogOut, Menu, MessageSquare, Plus, X } from "lucide-react";
+import { Menu, Moon, PanelRight, Sun } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ApiError, api, ask, type Doc, type Health, type Message, type Session, type Step, type User,
+  ApiError, api, ask, type Doc, type Health, type Message, type Session, type Source, type Step, type User,
 } from "./api";
 import { Chat } from "./Chat";
-import { DeleteButton } from "./DeleteButton";
 import { Library } from "./Library";
+import { Panel, type Shown, type Tab } from "./Panel";
+import { Sidebar } from "./Sidebar";
+import { applyTheme, savedTheme } from "./theme";
+
+const NO_SOURCES: Shown = { sources: [], active: null };
+const WIDE = 1100; // below this the panel covers the chat, so it starts closed
 
 /** A question being answered. Kept per chat, so switching chats does not lose the answer. */
 export type Pending = { question: string; steps: Step[]; text: string; controller: AbortController };
@@ -22,6 +27,10 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   const [allowWeb, setAllowWeb] = useState(false);
   const [error, setError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(window.innerWidth >= WIDE);
+  const [tab, setTab] = useState<Tab>("documents");
+  const [shown, setShown] = useState<Shown>(NO_SOURCES);
+  const [theme, setTheme] = useState(savedTheme);
   const controllers = useRef(new Set<AbortController>());
 
   const fail = useCallback(
@@ -68,6 +77,24 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
     setCurrent(id);
     setError("");
     setMenuOpen(false);
+    setShown(NO_SOURCES); // they belong to an answer in the previous chat
+    setTab("documents");
+  }
+
+  function openPanel(next: Tab) {
+    setTab(next);
+    setPanelOpen(true);
+  }
+
+  function showSources(sources: Source[], active: number) {
+    setShown({ sources, active });
+    openPanel("sources");
+  }
+
+  function switchTheme() {
+    const next = theme === "dark" ? "light" : "dark";
+    applyTheme(next);
+    setTheme(next);
   }
 
   async function send(question: string) {
@@ -142,58 +169,75 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   }
 
   const key = current ?? "new";
+  const title = sessions.find((s) => s.session_id === current)?.title ?? "New chat";
   return (
-    <div className="workspace">
-      <button className="icon menu-button" aria-label="Open menu" onClick={() => setMenuOpen(true)}>
-        <Menu size={20} />
-      </button>
+    <div className={panelOpen ? "workspace with-panel" : "workspace"}>
       {menuOpen && <div className="backdrop" onClick={() => setMenuOpen(false)} />}
-      <aside className={menuOpen ? "sidebar open" : "sidebar"}>
-        <div className="brand">
-          <h1>Ask My Notes</h1>
-          <button className="icon menu-close" aria-label="Close menu" onClick={() => setMenuOpen(false)}>
-            <X size={18} />
-          </button>
-        </div>
-        <button className="new-chat" onClick={() => open(null)}>
-          <Plus size={16} /> New chat
-        </button>
-        <nav aria-label="Chats">
-          {sessions.map((s) => (
-            <div key={s.session_id} className={s.session_id === current ? "row active" : "row"}>
-              <button className="row-main" onClick={() => open(s.session_id)}>
-                <MessageSquare size={15} /> <span>{s.title}</span>
-              </button>
-              <DeleteButton label={`chat ${s.title}`} onDelete={() => removeSession(s.session_id)} />
-            </div>
-          ))}
-          {!sessions.length && <p className="muted small">Your chats will appear here.</p>}
-        </nav>
-        <Library docs={docs} scope={scope} setScope={setScope} refresh={refreshDocs} onError={fail} />
-        <div className="account">
-          <span>{user.username}</span>
-          <button className="icon" aria-label="Log out" title="Log out" onClick={onLogout}>
-            <LogOut size={16} />
-          </button>
-        </div>
-      </aside>
-      <Chat
-        key={key}
-        messages={current ? messages[current] : []}
-        pending={pending[key]}
-        draft={drafts[key] ?? ""}
-        setDraft={(text) => setDrafts((old) => ({ ...old, [key]: text }))}
-        send={send}
-        error={error}
-        notice={health && !health.llm_configured
-          ? "The server has no GROQ_API_KEY, so it can't answer yet. See the README."
-          : ""}
-        hasDocs={docs.length > 0}
-        scopeCount={scope.size}
-        webAvailable={health?.web_search ?? false}
-        allowWeb={allowWeb}
-        setAllowWeb={setAllowWeb}
+      <Sidebar
+        user={user}
+        sessions={sessions}
+        current={current}
+        open={menuOpen}
+        onSelect={open}
+        onDelete={removeSession}
+        onClose={() => setMenuOpen(false)}
+        onLogout={onLogout}
       />
+      <div className="center">
+        <header className="topbar">
+          <button className="icon only-narrow" aria-label="Open menu" onClick={() => setMenuOpen(true)}>
+            <Menu size={19} />
+          </button>
+          <h1>{title}</h1>
+          <button
+            className="icon"
+            aria-label={theme === "dark" ? "Use light mode" : "Use dark mode"}
+            title={theme === "dark" ? "Light mode" : "Dark mode"}
+            onClick={switchTheme}
+          >
+            {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
+          </button>
+          <button
+            className="icon"
+            aria-label="Documents and sources"
+            title="Documents and sources"
+            aria-expanded={panelOpen}
+            onClick={() => setPanelOpen(!panelOpen)}
+          >
+            <PanelRight size={18} />
+          </button>
+        </header>
+        <Chat
+          key={key}
+          messages={current ? messages[current] : []}
+          pending={pending[key]}
+          draft={drafts[key] ?? ""}
+          setDraft={(text) => setDrafts((old) => ({ ...old, [key]: text }))}
+          send={send}
+          error={error}
+          notice={health && !health.llm_configured
+            ? "The server has no GROQ_API_KEY, so it can't answer yet. See the README."
+            : ""}
+          hasDocs={docs.length > 0}
+          scopeCount={scope.size}
+          webAvailable={health?.web_search ?? false}
+          allowWeb={allowWeb}
+          setAllowWeb={setAllowWeb}
+          openDocuments={() => openPanel("documents")}
+          onShow={showSources}
+        />
+      </div>
+      {panelOpen && <div className="backdrop panel-backdrop" onClick={() => setPanelOpen(false)} />}
+      <Panel
+        open={panelOpen}
+        tab={tab}
+        setTab={setTab}
+        onClose={() => setPanelOpen(false)}
+        docCount={docs.length}
+        shown={shown}
+      >
+        <Library docs={docs} scope={scope} setScope={setScope} refresh={refreshDocs} onError={fail} />
+      </Panel>
     </div>
   );
 }
