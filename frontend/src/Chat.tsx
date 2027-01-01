@@ -1,7 +1,7 @@
 import { ArrowUp, Files, Globe, ListTree, Mic, Scale, Square, UploadCloud } from "lucide-react";
 import { useEffect, useRef, type SubmitEvent } from "react";
 import type { Message } from "./api";
-import { Answer, LiveAnswer, type ShowSources } from "./Answer";
+import { Answer, LiveAnswer } from "./Answer";
 import { useVoiceInput } from "./speech";
 import type { Pending } from "./Workspace";
 
@@ -19,7 +19,7 @@ type Props = {
   allowWeb: boolean;
   setAllowWeb: (on: boolean) => void;
   openDocuments: () => void;
-  onShow: ShowSources;
+  onSourceOpened: () => void;
 };
 
 const MAX_QUESTION = 4000; // the server rejects longer ones
@@ -98,7 +98,7 @@ export function Chat(props: Props) {
           {messages?.map((m, i) =>
             m.role === "user"
               ? <div key={i} className="question">{m.content}</div>
-              : <Answer key={i} message={m} onShow={props.onShow} />,
+              : <Answer key={i} message={m} onSourceOpened={props.onSourceOpened} />,
           )}
           {pending && (
             <>

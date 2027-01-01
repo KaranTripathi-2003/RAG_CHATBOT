@@ -61,10 +61,10 @@ test("reads events split at any byte, including inside a character", async () =>
 });
 
 test("only real citations become buttons, and images are never loaded", async () => {
-  const onShow = vi.fn();
+  const onSourceOpened = vi.fn();
   render(
     <Answer
-      onShow={onShow}
+      onSourceOpened={onSourceOpened}
       message={{
         role: "assistant", content: "ATP [1][9] and `a[1]` ![x](http://evil.test/a.png)",
         sources: [source], steps: [], grounded: "yes",
@@ -77,7 +77,17 @@ test("only real citations become buttons, and images are never loaded", async ()
   expect(screen.getByText(/\[9\]/)).toBeTruthy();
   expect(document.querySelector("img")).toBeNull();
   await userEvent.click(cites[0]);
-  expect(onShow).toHaveBeenCalledWith([source], 1);
+  expect(onSourceOpened).toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: "Source 1" }).textContent).toContain("Mitochondria make ATP.");
+
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await userEvent.click(cites[0]);
+  await userEvent.click(cites[0]); // a second click closes it
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await userEvent.click(cites[0]);
+  await userEvent.click(document.body);
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 test("chats are grouped by local day", () => {
@@ -92,7 +102,7 @@ test("chats are grouped by local day", () => {
 
 test("an unsupported answer shows a warning", () => {
   render(
-    <Answer onShow={() => {}} message={{ role: "assistant", content: "Hm", sources: [], steps: [], grounded: "no" }} />,
+    <Answer onSourceOpened={() => {}} message={{ role: "assistant", content: "Hm", sources: [], steps: [], grounded: "no" }} />,
   );
   expect(screen.getByText(/may not be supported/)).toBeTruthy();
 });
@@ -114,7 +124,7 @@ test("asks a question in a new chat and shows the corrected answer with its step
   await userEvent.type(screen.getByLabelText("Your question"), "What makes ATP?{Enter}");
 
   await userEvent.click(await screen.findByRole("button", { name: "Show source 1" }));
-  expect(document.querySelector(".source.active")?.textContent).toContain("Page 4");
+  expect(screen.getByRole("dialog").textContent).toContain("Page 4");
   expect(screen.getByText("What makes ATP?")).toBeTruthy();
   expect(screen.getByText("Planned a document search")).toBeTruthy();
   expect(screen.queryByText(/wrong draft/)).toBeNull();

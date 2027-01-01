@@ -1,16 +1,15 @@
 import { Compass, Menu, Moon, PanelLeftOpen, PanelRight, Sun, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ApiError, api, ask, type Doc, type Health, type Message, type Session, type Source, type Step, type User,
+  ApiError, api, ask, type Doc, type Health, type Message, type Session, type Step, type User,
 } from "./api";
 import { Chat } from "./Chat";
 import { Guide } from "./Guide";
 import { Library } from "./Library";
-import { Panel, type Shown, type Tab } from "./Panel";
+import { Panel, type Tab } from "./Panel";
 import { Sidebar } from "./Sidebar";
 import { applyTheme, savedTheme } from "./theme";
 
-const NO_SOURCES: Shown = { sources: [], active: null };
 const COLLAPSED_KEY = "ask-my-notes-sidebar-hidden";
 const WIDE = 1100; // below this the panel covers the chat, so it starts closed
 
@@ -20,10 +19,10 @@ export type Pending = { question: string; steps: Step[]; text: string; controlle
 /** A yes that is remembered in this browser. */
 function useFlag(key: string): [boolean, () => void] {
   const [on, setOn] = useState(localStorage.getItem(key) === "true");
-  const mark = () => {
+  const mark = useCallback(() => {
     localStorage.setItem(key, "true");
     setOn(true);
-  };
+  }, [key]);
   return [on, mark];
 }
 
@@ -42,7 +41,6 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   const [collapsed, setCollapsed] = useState(localStorage.getItem(COLLAPSED_KEY) === "true");
   const [panelOpen, setPanelOpen] = useState(window.innerWidth >= WIDE);
   const [tab, setTab] = useState<Tab>("documents");
-  const [shown, setShown] = useState<Shown>(NO_SOURCES);
   const [theme, setTheme] = useState(savedTheme);
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
   // Remembered per account, since several people may share a browser.
@@ -101,20 +99,12 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
     setCurrent(id);
     setError("");
     setMenuOpen(false);
-    setShown(NO_SOURCES); // they belong to an answer in the previous chat
-    setTab((old) => (old === "sources" ? "documents" : old));
   }
 
   function openPanel(next: Tab) {
     if (next === "guide") markGuideSeen();
     setTab(next);
     setPanelOpen(true);
-  }
-
-  function showSources(sources: Source[], active: number) {
-    setShown({ sources, active });
-    markSourceOpened();
-    openPanel("sources");
   }
 
   function tryQuestion(question: string) {
@@ -264,8 +254,8 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
           </button>
           <button
             className="icon"
-            aria-label="Documents and sources"
-            title="Documents and sources"
+            aria-label="Documents panel"
+            title="Documents panel"
             aria-expanded={panelOpen}
             onClick={() => setPanelOpen(!panelOpen)}
           >
@@ -289,7 +279,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
           allowWeb={allowWeb}
           setAllowWeb={setAllowWeb}
           openDocuments={() => openPanel("documents")}
-          onShow={showSources}
+          onSourceOpened={markSourceOpened}
         />
       </div>
       {panelOpen && <div className="backdrop panel-backdrop" onClick={() => setPanelOpen(false)} />}
@@ -299,7 +289,6 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
         setTab={openPanel}
         onClose={() => setPanelOpen(false)}
         docCount={docs.length}
-        shown={shown}
         guide={
           <Guide
             done={{

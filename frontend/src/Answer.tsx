@@ -1,12 +1,15 @@
 import { Check, ChevronRight, Copy, LoaderCircle, Square, TriangleAlert, Volume2 } from "lucide-react";
-import { useRef, useState } from "react";
+import { memo, useCallback, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Message, Source, Step } from "./api";
 import { Logo } from "./Logo";
+import { Passage, PASSAGE_WIDTH, type Opened } from "./Passage";
 import { speechParts, useReadAloud } from "./speech";
 
-export type ShowSources = (sources: Source[], active: number) => void;
+type Show = (number: number, button: HTMLElement) => void;
+const NO_SOURCES: Source[] = [];
+const nothing = () => {};
 
 function Steps({ steps, live = false }: { steps: Step[]; live?: boolean }) {
   const list = (
@@ -56,7 +59,8 @@ function remarkCitations(numbers: Set<number>) {
   return visit;
 }
 
-function Prose({ text, sources, onShow }: { text: string; sources: Source[]; onShow: ShowSources }) {
+// Memoized so that opening a passage does not rebuild the button that was just clicked.
+const Prose = memo(function Prose({ text, sources, onShow }: { text: string; sources: Source[]; onShow: Show }) {
   return (
     <div className="prose">
       <Markdown
@@ -68,7 +72,7 @@ function Prose({ text, sources, onShow }: { text: string; sources: Source[]; onS
             if (href?.startsWith(CITE)) {
               const number = Number(href.slice(CITE.length));
               return (
-                <button className="cite" aria-label={`Show source ${number}`} onClick={() => onShow(sources, number)}>
+                <button className="cite" aria-label={`Show source ${number}`} onClick={(e) => onShow(number, e.currentTarget)}>
                   {children}
                 </button>
               );
@@ -81,7 +85,7 @@ function Prose({ text, sources, onShow }: { text: string; sources: Source[]; onS
       </Markdown>
     </div>
   );
-}
+});
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -103,18 +107,30 @@ export function LiveAnswer({ steps, text }: { steps: Step[]; text: string }) {
       <Logo size={30} />
       <div className="answer-body">
         <Steps steps={steps} live />
-        {text && <Prose text={text} sources={[]} onShow={() => {}} />}
+        {text && <Prose text={text} sources={NO_SOURCES} onShow={nothing} />}
       </div>
     </article>
   );
 }
 
-export function Answer({ message, onShow }: { message: Message; onShow: ShowSources }) {
+export function Answer({ message, onSourceOpened }: { message: Message; onSourceOpened: () => void }) {
   const { content, sources, steps, grounded } = message;
   const body = useRef<HTMLDivElement>(null);
   const voice = useReadAloud();
-  // Several passages often come from one file, so list each file once.
-  const files = [...new Map(sources.map((s) => [s.source, s])).values()];
+  const [opened, setOpened] = useState<Opened | null>(null);
+  const close = useCallback(() => setOpened(null), []);
+
+  const show = useCallback<Show>((number, button) => {
+    const source = sources.find((s) => s.number === number)!;
+    const area = body.current!.getBoundingClientRect();
+    const at = button.getBoundingClientRect();
+    const left = Math.max(0, Math.min(at.left - area.left - 16, area.width - PASSAGE_WIDTH));
+    const next = { source, top: at.bottom - area.top + 8, left };
+    // A second click on the same citation closes it.
+    setOpened((old) => (old && old.top === next.top && old.left === next.left ? null : next));
+    onSourceOpened();
+  }, [sources, onSourceOpened]);
+
   return (
     <article className="answer">
       <Logo size={30} />
@@ -122,16 +138,14 @@ export function Answer({ message, onShow }: { message: Message; onShow: ShowSour
         {steps.length > 0 && <Steps steps={steps} />}
         {grounded === "no" && (
           <p className="warning">
-            <TriangleAlert size={17} aria-hidden /> Some of this may not be supported by your sources. Check it before relying on it.
+            <TriangleAlert size={17} aria-hidden /> Some of this may not be supported by your documents. Check it before relying on it.
           </p>
         )}
-        <div ref={body}><Prose text={content} sources={sources} onShow={onShow} /></div>
+        <div className="answer-text">
+          <div ref={body}><Prose text={content} sources={sources} onShow={show} /></div>
+          {opened && <Passage opened={opened} onClose={close} />}
+        </div>
         <div className="answer-foot">
-          {files.map((s) => (
-            <button key={s.source} className="file" title={s.source} onClick={() => onShow(sources, s.number)}>
-              {s.source}
-            </button>
-          ))}
           <CopyButton text={content} />
           {voice.supported && (
             <button
