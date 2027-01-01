@@ -18,6 +18,14 @@ export type Message = {
 };
 export type Session = { session_id: string; title: string; created_at: string };
 export type Doc = { doc_id: string; name: string; kind: "file" | "url"; chunks: number; summary: string | null; questions: string[] };
+export type Card = { id: number; question: string; source: string; review: boolean };
+export type Marked = {
+  result: "right" | "partly" | "wrong";
+  feedback: string;
+  answer: string;
+  passage: string;
+  page: number | null;
+};
 export type Memory = { id: number; text: string };
 export type User = { id: number; username: string; email: string };
 export type Health = { llm_configured: boolean; web_search: boolean };
@@ -83,6 +91,10 @@ export const api = {
   messages: (id: string) => json<Message[]>(`/sessions/${id}/messages`),
   documents: () => json<Doc[]>("/documents"),
   deleteDocument: (id: string) => json(`/documents/${id}`, { method: "DELETE" }),
+  studyProgress: () => json<{ right: number; review: number }>("/study"),
+  startRound: (doc_ids: string[] | null) => post<{ cards: Card[] }>("/study/rounds", { doc_ids }),
+  markAnswer: (id: number, answer: string, practice: boolean) =>
+    post<Marked>(`/study/cards/${id}/answer`, { answer, practice }),
   memories: () => json<Memory[]>("/memories"),
   deleteMemory: (id: number) => json(`/memories/${id}`, { method: "DELETE" }),
   overview: (id: string) => post(`/documents/${id}/overview`),

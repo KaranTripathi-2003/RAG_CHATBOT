@@ -67,6 +67,22 @@ class Memory(Base):
     created_at = Column(DateTime, default=utcnow)
 
 
+class StudyCard(Base):
+    """A quiz question, kept so the ones the user missed can come back."""
+    __tablename__ = "study_cards"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    doc_id = Column(String, index=True, nullable=False)
+    chunk_id = Column(String, nullable=False)
+    question = Column(Text, nullable=False)
+    answer = Column(Text, nullable=False)
+    source = Column(String, nullable=False)
+    page = Column(Integer)
+    passage = Column(Text, nullable=False)
+    result = Column(String)  # "right", "partly" or "wrong", and empty until answered
+    answered_at = Column(DateTime)
+
+
 class ChatSession(Base):
     __tablename__ = "chat_sessions"
     id = Column(Integer, primary_key=True, index=True)

@@ -1,12 +1,15 @@
-import { Brain, LogOut, PanelLeftClose, Plus, X } from "lucide-react";
+import { Brain, GraduationCap, LogOut, PanelLeftClose, Plus, X } from "lucide-react";
 import type { Session, User } from "./api";
 import { DeleteButton } from "./DeleteButton";
 import { Logo } from "./Logo";
 
 /** What fills the middle of the window. */
-export type View = "chat" | "memory";
+export type View = "chat" | "study" | "memory";
 
-const PLACES = [{ view: "memory", icon: Brain, name: "Memory" }] as const;
+const PLACES = [
+  { view: "study", icon: GraduationCap, name: "Study" },
+  { view: "memory", icon: Brain, name: "Memory" },
+] as const;
 
 type Props = {
   user: User;

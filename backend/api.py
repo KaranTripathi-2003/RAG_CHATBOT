@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import config
+from agent import quiz
 from agent.graph import run_agent
 from agent.reader import write_overview
 from auth import (
@@ -34,12 +35,14 @@ from database import (
     DocumentTable,
     Memory,
     SessionLocal,
+    StudyCard,
     User,
     get_db,
+    utcnow,
 )
 from rag.chunker import split_documents
 from rag.loader import LOADERS, load_document, load_from_url, read_text
-from rag.store import delete_chunks, get_chunks, get_vector_store, store_chunks
+from rag.store import delete_chunks, get_chunks, get_vector_store, source_name, store_chunks
 from rag.tables import read_csv
 
 logger = logging.getLogger(__name__)
@@ -114,6 +117,15 @@ class IngestResponse(BaseModel):
     name: str
     chunks: int
     message: str
+
+
+class RoundRequest(BaseModel):
+    doc_ids: list[str] | None = None  # None quizzes on everything
+
+
+class StudyAnswer(BaseModel):
+    answer: str = Field(default="", max_length=2000)  # empty means "I don't know"
+    practice: bool = False  # a second try in the same round, which does not change the result
 
 
 class URLIngestRequest(BaseModel):
@@ -275,6 +287,7 @@ def delete_document(
     doc = get_document(doc_id, user_id, db)
     delete_chunks(doc_id, user_id)
     db.query(DocumentTable).filter(DocumentTable.doc_id == doc_id).delete()
+    db.query(StudyCard).filter(StudyCard.doc_id == doc_id).delete()
     db.delete(doc)
     db.commit()
     return {"message": "Document deleted"}
@@ -338,10 +351,15 @@ def delete_session(
 # ── Memory ───────────────────────────────────────────────────────────────────
 
 
+def get_memories(user_id: str, db: Session) -> list[dict]:
+    """Oldest first."""
+    memories = db.query(Memory).filter(Memory.user_id == int(user_id)).order_by(Memory.id)
+    return [{"id": m.id, "text": m.text} for m in memories]
+
+
 @router.get("/memories")
 def list_memories(user_id: str = Depends(get_current_user), db: Session = Depends(get_db)):
-    memories = db.query(Memory).filter(Memory.user_id == int(user_id)).order_by(Memory.id.desc())
-    return [{"id": m.id, "text": m.text} for m in memories]
+    return get_memories(user_id, db)[::-1]
 
 
 @router.delete("/memories/{memory_id}")
@@ -353,6 +371,104 @@ def delete_memory(
         raise HTTPException(404, "Memory not found")
     db.commit()
     return {"message": "Memory deleted"}
+
+
+# ── Study mode ───────────────────────────────────────────────────────────────
+
+
+@router.get("/study")
+def study_progress(user_id: str = Depends(get_current_user), db: Session = Depends(get_db)):
+    cards = db.query(StudyCard).filter(StudyCard.user_id == int(user_id))
+    return {
+        "right": cards.filter(StudyCard.result == "right").count(),
+        "review": cards.filter(StudyCard.result.in_(["partly", "wrong"])).count(),
+    }
+
+
+@router.post("/study/rounds")
+def start_round(
+    request: RoundRequest, user_id: str = Depends(get_current_user), db: Session = Depends(get_db)
+):
+    """A round of questions: some the user missed before, then new ones."""
+    def find_cards():
+        cards = db.query(StudyCard).filter(StudyCard.user_id == int(user_id))
+        return cards.filter(StudyCard.doc_id.in_(request.doc_ids)) if request.doc_ids else cards
+
+    def describe(card: StudyCard) -> dict:
+        return {
+            "id": card.id, "question": card.question, "source": card.source,
+            "review": card.result is not None,
+        }
+
+    size = config.STUDY_ROUND
+    missed = find_cards().filter(StudyCard.result.in_(["partly", "wrong"]))
+    # Missed ones fill at most half the round, longest ago first, so there is always something new.
+    chosen = missed.order_by(StudyCard.answered_at).limit(size // 2 + 1).all()
+    # Questions written for a round that was never finished are still new to the user.
+    unused = find_cards().filter(StudyCard.result.is_(None)).order_by(StudyCard.id)
+    chosen += unused.limit(size - len(chosen)).all()
+    round_ = [describe(c) for c in chosen]
+    if len(round_) == size:
+        return {"cards": round_}
+
+    seen = find_cards().order_by(StudyCard.id.desc()).all()
+    used, asked = {c.chunk_id for c in seen}, [c.question for c in seen[:30]]
+    db.rollback()  # do not hold a read transaction open while the model works
+    chunks = get_chunks(user_id, request.doc_ids)
+    if not chunks:
+        raise HTTPException(400, "Add a document first.")
+    check_model()
+    try:
+        written = quiz.write_cards(chunks, used, asked, size - len(round_))
+    except Exception as error:
+        raise HTTPException(*describe_error(error))
+    new = [
+        StudyCard(
+            user_id=int(user_id), doc_id=chunk.metadata["doc_id"], chunk_id=chunk.id,
+            question=card.question, answer=card.answer, source=source_name(chunk),
+            page=chunk.metadata.get("page"), passage=chunk.page_content,
+        )
+        for card, chunk in written
+    ]
+    db.add_all(new)
+    db.commit()
+    round_ += [describe(c) for c in new]
+    if not round_:
+        raise HTTPException(502, "No questions could be written from this. Try another document.")
+    return {"cards": round_}
+
+
+@router.post("/study/cards/{card_id}/answer")
+def mark_answer(
+    card_id: int, request: StudyAnswer,
+    user_id: str = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    def find_card() -> StudyCard:
+        card = db.get(StudyCard, card_id)
+        if not card or card.user_id != int(user_id):
+            raise HTTPException(404, "Question not found")
+        return card
+
+    card = find_card()
+    marked = quiz.Mark(result="wrong", feedback="")
+    if reply := request.answer.strip():
+        check_model()
+        args = (card.question, card.answer, card.passage, reply, get_memories(user_id, db))
+        db.rollback()  # do not hold a read transaction open while the model works
+        try:
+            marked = quiz.mark(*args)
+        except Exception as error:
+            raise HTTPException(*describe_error(error))
+        if not marked:
+            raise HTTPException(502, "The answer could not be marked. Try again.")
+        card = find_card()  # its document may have been deleted meanwhile
+    if not request.practice:
+        card.result, card.answered_at = marked.result, utcnow()
+        db.commit()
+    return {
+        "result": marked.result, "feedback": marked.feedback, "answer": card.answer,
+        "passage": card.passage, "page": card.page,
+    }
 
 
 # ── Questions ────────────────────────────────────────────────────────────────
@@ -390,10 +506,7 @@ def answer_events(request: QueryRequest, user_id: str) -> Iterator[dict]:
         )
         for d in library:
             d["columns"] = columns.get(d["doc_id"])
-        memories = [
-            {"id": m.id, "text": m.text}
-            for m in db.query(Memory).filter(Memory.user_id == int(user_id)).order_by(Memory.id)
-        ]
+        memories = get_memories(user_id, db)
         db.rollback()  # do not hold a read transaction open while the model works
 
         for event in run_agent(

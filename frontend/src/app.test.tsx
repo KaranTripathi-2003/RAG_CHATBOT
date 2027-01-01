@@ -318,3 +318,32 @@ test("memories can be read and deleted, and an example starts a chat", async () 
   await userEvent.click(screen.getByRole("button", { name: "Always answer me in Hindi" }));
   expect((screen.getByLabelText("Your question") as HTMLTextAreaElement).value).toBe("Always answer me in Hindi");
 });
+
+test("a quiz marks answers and asks a missed question again", async () => {
+  const mock = mockApi({
+    "GET /study": () => Response.json({ right: 0, review: 0 }),
+    "POST /study/rounds": () => Response.json({ cards: [
+      { id: 1, question: "What makes ATP?", source: "bio.pdf", review: false },
+      { id: 2, question: "What builds proteins?", source: "bio.pdf", review: false },
+    ] }),
+    "POST /study/cards/1/answer": () => Response.json({ result: "wrong", feedback: "", answer: "Mitochondria", passage: "Mitochondria make ATP.", page: 4 }),
+    "POST /study/cards/2/answer": () => Response.json({ result: "right", feedback: "Well done.", answer: "Ribosomes", passage: "…", page: null }),
+  });
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "Study" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Start the quiz" }));
+  await screen.findByRole("heading", { name: "What makes ATP?" });
+  await userEvent.click(screen.getByRole("button", { name: "I don't know" }));
+  expect((await screen.findByRole("status")).textContent).toContain("Answer: Mitochondria");
+
+  await userEvent.click(screen.getByRole("button", { name: "Next question" }));
+  await userEvent.type(screen.getByLabelText("Your answer"), "ribosomes{Enter}");
+  await screen.findByText("Well done.");
+  await userEvent.click(screen.getByRole("button", { name: "Next question" }));
+  await screen.findByRole("heading", { name: "What makes ATP?" });
+  await userEvent.click(screen.getByRole("button", { name: "I don't know" }));
+  await userEvent.click(await screen.findByRole("button", { name: "See how I did" }));
+  await screen.findByText("1 of 2 right the first time");
+  const sent = mock.mock.calls.filter(([url]) => url.startsWith("/api/study/cards")).map(([, init]) => JSON.parse(init!.body as string));
+  expect(sent.map((s) => s.practice)).toEqual([false, false, true]);
+});

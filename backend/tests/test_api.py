@@ -212,3 +212,38 @@ def test_only_the_newest_memories_are_kept(client, model, monkeypatch):
         model.script({"route": "chat", "remember": remember}, "Ok.")
         client.post("/api/query", json={"question": "?", "session_id": session})
     assert [m["text"] for m in client.get("/api/memories").json()] == ["C", "c"]
+
+
+def card(number, passage=1):
+    return {"question": f"Q{number}?", "answer": f"A{number}", "passage": passage}
+
+
+def test_study_round_marks_answers_and_brings_back_what_was_missed(client, new_client, model):
+    assert client.post("/api/study/rounds", json={}).status_code == 400  # no documents yet
+    doc_id = upload(client).json()["doc_id"]
+    model.script({"cards": [card(1), card(2), card(3, passage=9), card(4), card(5), card(6), card(7)]})
+    cards = client.post("/api/study/rounds", json={"doc_ids": [doc_id]}).json()["cards"]
+    assert [c["question"] for c in cards] == ["Q1?", "Q2?", "Q4?", "Q5?", "Q6?"]  # 9 does not exist
+    assert "answer" not in cards[0] and cards[0]["review"] is False
+
+    def answer(number, text, **options):
+        url = f"/api/study/cards/{cards[number]['id']}/answer"
+        return client.post(url, json={"answer": text, **options}).json()
+
+    model.script({"result": "right", "feedback": "Yes."}, {"result": "right", "feedback": "Better."})
+    assert answer(0, "ATP")["result"] == "right"
+    missed = answer(1, " ")  # "I don't know" needs no model
+    assert (missed["result"], missed["answer"], missed["passage"]) == ("wrong", "A2", "Mitochondria make ATP.")
+    assert answer(1, "ATP", practice=True)["result"] == "right"
+    assert client.get("/api/study").json() == {"right": 1, "review": 1}
+
+    # The next round starts with the missed one, then the three never answered, then a new one.
+    model.script({"cards": [card(1), card(8)]})
+    again = client.post("/api/study/rounds", json={}).json()["cards"]
+    assert [c["question"] for c in again] == ["Q2?", "Q4?", "Q5?", "Q6?", "Q8?"]
+    assert [c["review"] for c in again] == [True, False, False, False, False]
+
+    url = f"/api/study/cards/{cards[0]['id']}/answer"
+    assert new_client().post(url, json={"answer": "x"}).status_code == 404
+    client.delete(f"/api/documents/{doc_id}")
+    assert client.get("/api/study").json() == {"right": 0, "review": 0}
