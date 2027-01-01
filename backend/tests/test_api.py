@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 import config
+from api import get_memories
 from database import DocumentTable, SessionLocal
 
 
@@ -179,7 +180,13 @@ def test_csv_rows_can_be_calculated_and_are_deleted_with_the_file(client, model)
         assert db.get(DocumentTable, doc_id) is None
 
 
-def test_memories_last_across_chats_until_replaced_or_deleted(client, new_client, model):
+def memories(client):
+    user_id = client.get("/api/auth/me").json()["id"]
+    with SessionLocal() as db:
+        return [m["text"] for m in get_memories(str(user_id), db)]
+
+
+def test_memories_last_across_chats_until_replaced_or_forgotten(client, new_client, model):
     def say(text, *replies):
         model.script(*replies)
         body = {"question": text, "session_id": new_session(client)}
@@ -195,14 +202,10 @@ def test_memories_last_across_chats_until_replaced_or_deleted(client, new_client
     assert "- Wants answers in Hindi" in model.prompts[2]
     say("English from now on",
         {"route": "chat", "remember": ["Wants answers in English"], "forget": [1, 9]}, "Sure.")
-    (memory,) = client.get("/api/memories").json()
-    assert memory["text"] == "Wants answers in English"
-
-    stranger = new_client()
-    assert stranger.get("/api/memories").json() == []
-    assert stranger.delete(f"/api/memories/{memory['id']}").status_code == 404
-    assert client.delete(f"/api/memories/{memory['id']}").status_code == 200
-    assert client.get("/api/memories").json() == []
+    assert memories(client) == ["Wants answers in English"]
+    assert memories(new_client()) == []
+    say("Forget that", {"route": "chat", "forget": [1]}, "Done.")
+    assert memories(client) == []
 
 
 def test_only_the_newest_memories_are_kept(client, model, monkeypatch):
@@ -211,7 +214,7 @@ def test_only_the_newest_memories_are_kept(client, model, monkeypatch):
     for remember in (["a", "b"], ["c", "C", "B"]):
         model.script({"route": "chat", "remember": remember}, "Ok.")
         client.post("/api/query", json={"question": "?", "session_id": session})
-    assert [m["text"] for m in client.get("/api/memories").json()] == ["C", "c"]
+    assert memories(client) == ["c", "C"]
 
 
 def card(number, passage=1):

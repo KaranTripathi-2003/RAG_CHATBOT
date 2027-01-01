@@ -26,7 +26,6 @@ export type Marked = {
   passage: string;
   page: number | null;
 };
-export type Memory = { id: number; text: string };
 export type User = { id: number; username: string; email: string };
 export type Health = { llm_configured: boolean; web_search: boolean };
 
@@ -95,8 +94,6 @@ export const api = {
   startRound: (doc_ids: string[] | null) => post<{ cards: Card[] }>("/study/rounds", { doc_ids }),
   markAnswer: (id: number, answer: string, practice: boolean) =>
     post<Marked>(`/study/cards/${id}/answer`, { answer, practice }),
-  memories: () => json<Memory[]>("/memories"),
-  deleteMemory: (id: number) => json(`/memories/${id}`, { method: "DELETE" }),
   overview: (id: string) => post(`/documents/${id}/overview`),
   addUrl: (url: string) => post<{ doc_id: string }>("/ingest/url", { url }),
   upload: (file: File) => {

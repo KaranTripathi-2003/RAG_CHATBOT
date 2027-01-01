@@ -51,7 +51,7 @@ passage it came from.
 - **Research:** turn on **Research** for a big question. The agent splits it into parts, researches
   each one, looks for gaps, fills them and writes a report. It uses up to about 12 model calls.
 - **Memory:** say "always answer in Hindi" or "I am a beginner" once and it applies to every chat.
-  Everything remembered is listed under **Memory**, where it can be deleted.
+  Ask "what do you remember about me?" to see what is saved, or say "forget that" to remove it.
 - **Study:** a quiz on your documents that marks answers by meaning and brings back what you missed.
 
 **Guide:** the compass opens an interactive guide, with first steps that tick themselves off, example

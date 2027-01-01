@@ -301,24 +301,6 @@ test("research is used for one question, then turns itself off", async () => {
   expect(screen.getByRole("button", { name: "Research" }).getAttribute("aria-pressed")).toBe("false");
 });
 
-test("memories can be read and deleted, and an example starts a chat", async () => {
-  const mock = mockApi({
-    "GET /memories": () => Response.json([{ id: 7, text: "Prefers short answers" }]),
-    "DELETE /memories/7": () => Response.json({}),
-  });
-  render(<App />);
-  await userEvent.click(await screen.findByRole("button", { name: "Memory" }));
-  await screen.findByText("Prefers short answers");
-  const remove = () => screen.getByRole("button", { name: /Prefers short answers/ });
-  await userEvent.click(remove());
-  await userEvent.click(remove()); // the first click only asks to confirm
-  await waitFor(() => expect(screen.queryByText("Prefers short answers")).toBeNull());
-  expect(mock.mock.calls.some(([url, init]) => url === "/api/memories/7" && init?.method === "DELETE")).toBe(true);
-
-  await userEvent.click(screen.getByRole("button", { name: "Always answer me in Hindi" }));
-  expect((screen.getByLabelText("Your question") as HTMLTextAreaElement).value).toBe("Always answer me in Hindi");
-});
-
 test("a quiz marks answers and asks a missed question again", async () => {
   const mock = mockApi({
     "GET /study": () => Response.json({ right: 0, review: 0 }),
