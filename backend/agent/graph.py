@@ -1,0 +1,393 @@
+"""The agent: a LangGraph workflow that plans, searches, checks its own work, and retries.
+
+    plan ─┬─ documents → retrieve → grade ─┬─ enough ───────────→ generate → verify → done
+          │                 ↑              ├─ not enough → rewrite     ↑         │
+          │                 └──────────────┼──────┘                    ├─────────┘ unsupported
+          │                                └─ out of retries → web ────┤
+          ├─ summarize → read documents ───────────────────────────────┤
+          ├─ web → web search ─────────────────────────────────────────┘
+          └─ chat → reply → done
+"""
+import logging
+import operator
+import re
+from collections.abc import Iterator
+from typing import Annotated, Literal, TypedDict
+
+from ddgs import DDGS
+from langchain_core.documents import Document
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import StreamWriter
+from pydantic import BaseModel, Field
+
+from agent import llm, prompts
+from config import (
+    MAX_CONTEXT_CHUNKS,
+    MAX_REGENERATIONS,
+    MAX_REWRITES,
+    MAX_SUMMARY_CHUNKS,
+    WEB_SEARCH_ENABLED,
+)
+from rag import retriever, store
+
+logger = logging.getLogger(__name__)
+
+NOT_FOUND = "I couldn't find anything about this in your documents."
+
+
+class Plan(BaseModel):
+    route: Literal["documents", "summarize", "web", "chat"] = "documents"
+    question: str = ""
+    queries: list[str] = Field(default_factory=list)
+    documents: list[int] = Field(default_factory=list)
+
+
+class Grade(BaseModel):
+    relevant: list[int]
+    sufficient: bool
+
+
+class Rewrite(BaseModel):
+    queries: list[str] = Field(min_length=1)
+
+
+class Verdict(BaseModel):
+    grounded: bool
+    problem: str = ""
+
+
+class State(TypedDict, total=False):
+    # Input
+    user_id: str
+    original_question: str
+    history: list[dict]
+    library: list[dict]  # the documents in scope: {"doc_id", "name"}
+    doc_ids: list[str] | None  # None searches everything the user has
+    allow_web: bool
+    # Working memory
+    route: str
+    question: str  # the question, rewritten to stand alone
+    queries: list[str]  # searches to run next
+    tried: Annotated[list[str], operator.add]
+    summary_ids: list[str] | None
+    candidates: list[Document]  # found, not yet graded
+    seen: Annotated[list[str], operator.add]  # ids already graded
+    documents: list[Document]  # passages the answer may use
+    sufficient: bool
+    rewrites: int
+    note: str
+    feedback: str
+    regenerations: int
+    # Output
+    answer: str
+    grounded: str
+    steps: Annotated[list[dict], operator.add]
+
+
+def _step(node: str, title: str, detail: str = "") -> list[dict]:
+    return [{"node": node, "title": title, "detail": detail}]
+
+
+def _clean_queries(queries: list[str], limit: int) -> list[str]:
+    return list(dict.fromkeys(q.strip() for q in queries if q.strip()))[:limit]
+
+
+# ── Nodes ────────────────────────────────────────────────────────────────────
+
+
+def plan(state: State) -> dict:
+    library = state["library"]
+    original = state["original_question"]
+    result = llm.decide(
+        prompts.plan(original, state["history"], library, state["allow_web"]), Plan
+    ) or Plan()
+
+    route = result.route
+    if route == "web" and not state["allow_web"]:
+        route = "documents"
+    question = result.question.strip() or original
+    queries = _clean_queries(result.queries, 3) or [question]
+    chosen = [library[n - 1]["doc_id"] for n in result.documents if 1 <= n <= len(library)]
+
+    titles = {
+        "documents": "Planned a document search",
+        "summarize": "Planned a document summary",
+        "web": "Planned a web search",
+        "chat": "Replying directly",
+    }
+    detail = "; ".join(queries) if route in {"documents", "web"} else ""
+    return {
+        "route": route,
+        "question": question,
+        "queries": queries,
+        "summary_ids": chosen or state["doc_ids"],
+        "documents": [],
+        "rewrites": 0,
+        "regenerations": 0,
+        "steps": _step("plan", titles[route], detail),
+    }
+
+
+def retrieve(state: State) -> dict:
+    found = retriever.hybrid_search(state["queries"], state["user_id"], state["doc_ids"])
+    seen = set(state.get("seen", []))
+    fresh = [d for d in found if d.id not in seen]
+    return {
+        "candidates": fresh,
+        "seen": [d.id for d in fresh],
+        "tried": state["queries"],
+        "steps": _step(
+            "retrieve", f"Found {len(fresh)} new passages", "; ".join(state["queries"])
+        ),
+    }
+
+
+def grade(state: State) -> dict:
+    candidates, kept = state["candidates"], state["documents"]
+    if not candidates:
+        return {"sufficient": False, "steps": _step("grade", "Nothing new to review")}
+
+    # Grade together with what is already kept: "sufficient" is about the whole set.
+    pool = kept + candidates
+    result = llm.decide(prompts.grade(state["question"], pool), Grade)
+    if result is None:  # could not judge, so trust the search ranking
+        return {
+            "documents": pool[:MAX_CONTEXT_CHUNKS],
+            "sufficient": True,
+            "steps": _step("grade", "Kept the top search results"),
+        }
+    relevant = set(result.relevant)
+    # Never drop a passage an earlier round accepted.
+    documents = kept + [
+        d for n, d in enumerate(pool, start=1) if n > len(kept) and n in relevant
+    ]
+    documents = documents[:MAX_CONTEXT_CHUNKS]
+    sufficient = result.sufficient and bool(documents)
+    return {
+        "documents": documents,
+        "sufficient": sufficient,
+        "steps": _step(
+            "grade",
+            f"Kept {len(documents)} relevant passages",
+            "Enough to answer" if sufficient else "Not enough to answer fully",
+        ),
+    }
+
+
+def rewrite(state: State) -> dict:
+    result = llm.decide(prompts.rewrite(state["question"], state["tried"]), Rewrite)
+    queries = _clean_queries(result.queries if result else [], 2) or [state["question"]]
+    return {
+        "queries": queries,
+        "rewrites": state["rewrites"] + 1,
+        "steps": _step("rewrite", "Trying a different search", "; ".join(queries)),
+    }
+
+
+def read_documents(state: State) -> dict:
+    """Load whole documents for a summary, sampling evenly when they are too long."""
+    chunks = store.get_chunks(state["user_id"], state["summary_ids"])
+    total = len(chunks)
+    note = ""
+    if total > MAX_SUMMARY_CHUNKS:
+        chunks = [chunks[i * total // MAX_SUMMARY_CHUNKS] for i in range(MAX_SUMMARY_CHUNKS)]
+        note = (
+            f"\nThe passages are an even sample of {len(chunks)} out of {total} sections. "
+            "Mention that the summary is based on a sample.\n"
+        )
+    return {
+        "documents": chunks,
+        "note": note,
+        "steps": _step("read_documents", f"Read {len(chunks)} of {total} sections"),
+    }
+
+
+def web_search(state: State) -> dict:
+    query = state["question"]
+    try:
+        results = DDGS(timeout=10).text(query, max_results=5)
+    except Exception as error:  # the search site being down should not fail the answer
+        logger.warning("Web search failed: %s", error)
+        return {"steps": _step("web_search", "Web search is unavailable", query)}
+    docs = [
+        Document(
+            id=f"web:{r['href']}",
+            page_content=r["body"],
+            metadata={"source": r["title"], "url": r["href"], "web": True},
+        )
+        for r in results if r.get("body") and r.get("href")
+    ]
+    return {
+        "documents": state["documents"] + docs,
+        "steps": _step("web_search", f"Found {len(docs)} web results", query),
+    }
+
+
+def _stream(prompt: str, writer: StreamWriter) -> str:
+    parts = []
+    for chunk in llm.get_llm().stream(prompt):
+        if chunk.text:
+            parts.append(chunk.text)
+            writer({"type": "token", "text": chunk.text})
+    return "".join(parts)
+
+
+def chat(state: State, writer: StreamWriter) -> dict:
+    text = _stream(prompts.chat(state["original_question"], state["history"]), writer)
+    return {"answer": text, "grounded": "unchecked"}
+
+
+def generate(state: State, writer: StreamWriter) -> dict:
+    docs = state["documents"]
+    if not docs:
+        hint = "" if state["library"] else " Upload a file or add a web page to get started."
+        return {"answer": NOT_FOUND + hint, "grounded": "unchecked"}
+    feedback = state.get("feedback", "")
+    if feedback:
+        writer({"type": "reset"})
+    prompt = prompts.answer(
+        state["question"], state["history"], docs, state.get("note", ""), feedback
+    )
+    text = normalize_citations(_stream(prompt, writer), len(docs))
+    return {
+        "answer": text,
+        "steps": _step("generate", "Corrected the answer" if feedback else "Wrote the answer"),
+    }
+
+
+def verify(state: State) -> dict:
+    result = llm.decide(
+        prompts.verify(state["question"], state["answer"], state["documents"]), Verdict
+    )
+    if result is None:
+        return {"grounded": "unchecked", "steps": _step("verify", "Could not check the answer")}
+    if result.grounded:
+        return {"grounded": "yes", "steps": _step("verify", "Checked against the sources")}
+    return {
+        "grounded": "no",
+        "feedback": result.problem or "Some claims are not supported by the passages.",
+        "regenerations": state["regenerations"] + 1,
+        "steps": _step("verify", "Found unsupported claims", result.problem),
+    }
+
+
+# ── Routing ──────────────────────────────────────────────────────────────────
+
+
+def after_plan(state: State) -> str:
+    return {
+        "documents": "retrieve", "summarize": "read_documents", "web": "web_search", "chat": "chat",
+    }[state["route"]]
+
+
+def after_grade(state: State) -> str:
+    if state["sufficient"]:
+        return "generate"
+    has_library = bool(state["library"]) or bool(state.get("seen"))
+    if has_library and state["rewrites"] < MAX_REWRITES:
+        return "rewrite"
+    return "web_search" if state["allow_web"] else "generate"
+
+
+def after_generate(state: State) -> str:
+    return "verify" if state["documents"] else END
+
+
+def after_verify(state: State) -> str:
+    if state["grounded"] == "no" and state["regenerations"] <= MAX_REGENERATIONS:
+        return "generate"
+    return END
+
+
+def build_graph():
+    graph = StateGraph(State)
+    for node in (plan, retrieve, grade, rewrite, read_documents, web_search, chat, generate, verify):
+        graph.add_node(node.__name__, node)
+    graph.add_edge(START, "plan")
+    graph.add_conditional_edges("plan", after_plan, ["retrieve", "read_documents", "web_search", "chat"])
+    graph.add_edge("retrieve", "grade")
+    graph.add_conditional_edges("grade", after_grade, ["generate", "rewrite", "web_search"])
+    graph.add_edge("rewrite", "retrieve")
+    graph.add_edge("read_documents", "generate")
+    graph.add_edge("web_search", "generate")
+    graph.add_conditional_edges("generate", after_generate, ["verify", END])
+    graph.add_conditional_edges("verify", after_verify, ["generate", END])
+    graph.add_edge("chat", END)
+    return graph.compile()
+
+
+AGENT = build_graph()
+
+
+# ── Citations and entry point ────────────────────────────────────────────────
+
+
+def normalize_citations(text: str, count: int) -> str:
+    """Rewrite 【1】 and [1, 2] as [1] and [1][2], and drop citations to passages that don't exist."""
+    text = re.sub(r"【(\d+)[^】]*】", r"[\1]", text)
+    text = re.sub(
+        r"\[(\d+(?:\s*,\s*\d+)+)\]",
+        lambda m: "".join(f"[{n.strip()}]" for n in m[1].split(",")),
+        text,
+    )
+    # The lookbehind leaves code such as items[0] alone.
+    return re.sub(
+        r"(?<!\w)\[(\d+)\](?!\()", lambda m: m[0] if 1 <= int(m[1]) <= count else "", text
+    )
+
+
+def cited_sources(answer: str, docs: list[Document]) -> list[dict]:
+    numbers = sorted({int(n) for n in re.findall(r"\[(\d+)\]", answer)})
+    return [
+        {
+            "number": n,
+            "source": store.source_name(docs[n - 1]),
+            "page": docs[n - 1].metadata.get("page"),
+            "url": docs[n - 1].metadata.get("url"),
+            "web": docs[n - 1].metadata.get("web", False),
+            "snippet": docs[n - 1].page_content[:500],
+        }
+        for n in numbers if 1 <= n <= len(docs)
+    ]
+
+
+def run_agent(
+    question: str,
+    user_id: str,
+    library: list[dict],
+    history: list[dict] | None = None,
+    doc_ids: list[str] | None = None,
+    allow_web: bool = False,
+) -> Iterator[dict]:
+    """Answer a question, yielding events as the agent works.
+
+    Events: {"type": "step"}, {"type": "token"}, {"type": "reset"} (discard the tokens so far),
+    and finally one {"type": "final"} with the answer, sources, steps and grounded flag.
+    """
+    state: dict = {
+        "user_id": user_id,
+        "original_question": question,
+        "history": history or [],
+        "library": library,
+        "doc_ids": doc_ids or None,
+        "allow_web": allow_web and WEB_SEARCH_ENABLED,
+    }
+    stream = AGENT.stream(state, {"recursion_limit": 60}, stream_mode=["custom", "updates"])
+    steps: list[dict] = []
+    result = {"documents": []}
+    for mode, data in stream:
+        if mode == "custom":
+            yield data
+            continue
+        for update in data.values():
+            for step in update.get("steps", []):
+                steps.append(step)
+                yield {"type": "step", **step}
+            result.update({k: v for k, v in update.items() if k != "steps"})
+    yield {
+        "type": "final",
+        "answer": result["answer"],
+        "sources": cited_sources(result["answer"], result["documents"]),
+        "steps": steps,
+        "grounded": result["grounded"],
+    }
