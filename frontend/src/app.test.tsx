@@ -1,10 +1,11 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Answer } from "./Answer";
 import { readEvents, setToken, type AgentEvent, type Source } from "./api";
 import App from "./App";
 import { groupByAge } from "./Sidebar";
+import { speechParts } from "./speech";
 
 const source: Source = {
   number: 1, source: "bio.pdf", page: 4, url: null, web: false, snippet: "Mitochondria make ATP.",
@@ -151,4 +152,71 @@ test("deleting takes two clicks", async () => {
   expect(deletes()).toBe(0);
   await userEvent.click(screen.getByRole("button", { name: "Confirm deleting bio.pdf" }));
   expect(deletes()).toBe(1);
+});
+
+/** Stands in for the browser's speech recognition. `hear` delivers everything heard so far. */
+class FakeRecognition {
+  static last: FakeRecognition;
+  onresult: ((e: unknown) => void) | null = null;
+  onerror: ((e: unknown) => void) | null = null;
+  onend: (() => void) | null = null;
+  start = vi.fn();
+  abort = vi.fn();
+  constructor() {
+    FakeRecognition.last = this;
+  }
+  hear(...phrases: string[]) {
+    act(() => this.onresult?.({ results: phrases.map((transcript) => [{ transcript }]) }));
+  }
+}
+
+test("speech is added after typed text, and editing stops listening", async () => {
+  mockApi({});
+  vi.stubGlobal("webkitSpeechRecognition", FakeRecognition);
+  render(<App />);
+  const box = (await screen.findByLabelText("Your question")) as HTMLTextAreaElement;
+  await userEvent.type(box, "Please");
+  await userEvent.click(screen.getByRole("button", { name: "Speak your question" }));
+  FakeRecognition.last.hear("explain");
+  FakeRecognition.last.hear("explain", " photosynthesis");
+  expect(box.value).toBe("Please explain photosynthesis");
+
+  await userEvent.type(box, "!");
+  expect(FakeRecognition.last.abort).toHaveBeenCalled();
+  FakeRecognition.last.hear("late words");
+  expect(box.value).toBe("Please explain photosynthesis!");
+});
+
+test("a blocked microphone is explained", async () => {
+  mockApi({});
+  vi.stubGlobal("webkitSpeechRecognition", FakeRecognition);
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "Speak your question" }));
+  act(() => {
+    FakeRecognition.last.onerror?.({ error: "not-allowed" });
+    FakeRecognition.last.onend?.();
+  });
+  expect(screen.getByRole("alert").textContent).toContain("Microphone access is blocked");
+  expect(screen.getByRole("button", { name: "Speak your question" })).toBeTruthy();
+});
+
+test("reading aloud skips citations and code, and keeps decimals whole", () => {
+  const el = document.createElement("div");
+  el.innerHTML =
+    "<p>It is 4.5 km<button class='cite'>1</button>. Next one!</p><pre>x = 1</pre>" +
+    "<ul><li><p>Item</p></li></ul><table><tr><td>Size</td><td>70S</td></tr></table>";
+  expect(speechParts(el)).toEqual(["It is 4.5 km.", "Next one!", "Item", "Size, 70S"]);
+});
+
+test("the sidebar can be hidden, and stays hidden after a reload", async () => {
+  mockApi({});
+  const hidden = () => document.querySelector(".workspace")!.classList.contains("collapsed");
+  const first = render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "Hide sidebar" }));
+  expect(hidden()).toBe(true);
+  first.unmount();
+
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "Show sidebar" }));
+  expect(hidden()).toBe(false);
 });

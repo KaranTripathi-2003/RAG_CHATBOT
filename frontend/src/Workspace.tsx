@@ -1,4 +1,4 @@
-import { Menu, Moon, PanelRight, Sun } from "lucide-react";
+import { Menu, Moon, PanelLeftOpen, PanelRight, Sun } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError, api, ask, type Doc, type Health, type Message, type Session, type Source, type Step, type User,
@@ -10,6 +10,7 @@ import { Sidebar } from "./Sidebar";
 import { applyTheme, savedTheme } from "./theme";
 
 const NO_SOURCES: Shown = { sources: [], active: null };
+const COLLAPSED_KEY = "ask-my-notes-sidebar-hidden";
 const WIDE = 1100; // below this the panel covers the chat, so it starts closed
 
 /** A question being answered. Kept per chat, so switching chats does not lose the answer. */
@@ -27,6 +28,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   const [allowWeb, setAllowWeb] = useState(false);
   const [error, setError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(localStorage.getItem(COLLAPSED_KEY) === "true");
   const [panelOpen, setPanelOpen] = useState(window.innerWidth >= WIDE);
   const [tab, setTab] = useState<Tab>("documents");
   const [shown, setShown] = useState<Shown>(NO_SOURCES);
@@ -89,6 +91,11 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   function showSources(sources: Source[], active: number) {
     setShown({ sources, active });
     openPanel("sources");
+  }
+
+  function collapse(hide: boolean) {
+    localStorage.setItem(COLLAPSED_KEY, String(hide));
+    setCollapsed(hide);
   }
 
   function switchTheme() {
@@ -171,7 +178,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   const key = current ?? "new";
   const title = sessions.find((s) => s.session_id === current)?.title ?? "New chat";
   return (
-    <div className={panelOpen ? "workspace with-panel" : "workspace"}>
+    <div className={collapsed ? "workspace collapsed" : "workspace"}>
       {menuOpen && <div className="backdrop" onClick={() => setMenuOpen(false)} />}
       <Sidebar
         user={user}
@@ -181,6 +188,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
         onSelect={open}
         onDelete={removeSession}
         onClose={() => setMenuOpen(false)}
+        onCollapse={() => collapse(true)}
         onLogout={onLogout}
       />
       <div className="center">
@@ -188,6 +196,16 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
           <button className="icon only-narrow" aria-label="Open menu" onClick={() => setMenuOpen(true)}>
             <Menu size={19} />
           </button>
+          {collapsed && (
+            <button
+              className="icon only-wide"
+              aria-label="Show sidebar"
+              title="Show sidebar"
+              onClick={() => collapse(false)}
+            >
+              <PanelLeftOpen size={18} />
+            </button>
+          )}
           <h1>{title}</h1>
           <button
             className="icon"

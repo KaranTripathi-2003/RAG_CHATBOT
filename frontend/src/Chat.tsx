@@ -1,7 +1,8 @@
-import { ArrowUp, Files, Globe, ListTree, Scale, Square, UploadCloud } from "lucide-react";
+import { ArrowUp, Files, Globe, ListTree, Mic, Scale, Square, UploadCloud } from "lucide-react";
 import { useEffect, useRef, type SubmitEvent } from "react";
 import type { Message } from "./api";
 import { Answer, LiveAnswer, type ShowSources } from "./Answer";
+import { useVoiceInput } from "./speech";
 import type { Pending } from "./Workspace";
 
 type Props = {
@@ -21,6 +22,8 @@ type Props = {
   onShow: ShowSources;
 };
 
+const MAX_QUESTION = 4000; // the server rejects longer ones
+
 const SUGGESTIONS = [
   { icon: Files, text: "Summarize my documents" },
   { icon: ListTree, text: "List the key terms and what they mean" },
@@ -31,6 +34,16 @@ export function Chat(props: Props) {
   const { messages, pending, draft, setDraft, send, error, notice } = props;
   const scroller = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const typed = useRef(""); // what was in the box before speaking, which speech adds to
+  const voice = useVoiceInput((heard) =>
+    setDraft([typed.current, heard].filter(Boolean).join(" ").slice(0, MAX_QUESTION)),
+  );
+
+  function toggleVoice() {
+    if (voice.listening) return voice.stop();
+    typed.current = draft.trim();
+    voice.start();
+  }
 
   useEffect(() => {
     const el = scroller.current;
@@ -41,6 +54,7 @@ export function Chat(props: Props) {
     event?.preventDefault();
     const question = draft.trim();
     if (!question || pending || !messages) return;
+    voice.stop();
     follow.current = true;
     setDraft("");
     send(question);
@@ -96,14 +110,18 @@ export function Chat(props: Props) {
         </div>
       </div>
       <div className="column composer-wrap">
+        {voice.problem && <p className="alert voice-problem" role="alert">{voice.problem}</p>}
         <form className="composer" onSubmit={submit}>
           <textarea
             aria-label="Your question"
-            placeholder="Ask a question about your documents"
+            placeholder={voice.listening ? "Listening. Speak your question" : "Ask a question about your documents"}
             rows={1}
-            maxLength={4000}
+            maxLength={MAX_QUESTION}
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => {
+              voice.stop(); // or the next words heard would overwrite this edit
+              setDraft(e.target.value);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
@@ -127,6 +145,21 @@ export function Chat(props: Props) {
                 onClick={() => props.setAllowWeb(!props.allowWeb)}
               >
                 <Globe size={16} aria-hidden /> Web search {props.allowWeb ? "on" : "off"}
+              </button>
+            )}
+            <span className="spacer" />
+            {voice.supported && (
+              <button
+                type="button"
+                className="mic"
+                aria-pressed={voice.listening}
+                aria-label={voice.listening ? "Stop listening" : "Speak your question"}
+                title={voice.listening
+                  ? "Stop listening"
+                  : "Speak your question. Your browser may send the audio to its speech service."}
+                onClick={toggleVoice}
+              >
+                <Mic size={18} />
               </button>
             )}
             {pending ? (

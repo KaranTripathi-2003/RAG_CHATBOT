@@ -1,4 +1,4 @@
-import { LogOut, Plus, X } from "lucide-react";
+import { LogOut, PanelLeftClose, Plus, X } from "lucide-react";
 import type { Session, User } from "./api";
 import { DeleteButton } from "./DeleteButton";
 import { Logo } from "./Logo";
@@ -11,6 +11,7 @@ type Props = {
   onSelect: (id: string | null) => void;
   onDelete: (id: string) => void;
   onClose: () => void;
+  onCollapse: () => void;
   onLogout: () => void;
 };
 
@@ -36,6 +37,14 @@ export function Sidebar(props: Props) {
         <div className="brand"><Logo /> Ask My Notes</div>
         <button className="icon only-narrow" aria-label="Close menu" onClick={props.onClose}>
           <X size={18} />
+        </button>
+        <button
+          className="icon only-wide"
+          aria-label="Hide sidebar"
+          title="Hide sidebar"
+          onClick={props.onCollapse}
+        >
+          <PanelLeftClose size={18} />
         </button>
       </div>
       <button className="new-chat" onClick={() => props.onSelect(null)}>
