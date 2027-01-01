@@ -77,6 +77,8 @@ Choose a route:
 {table}{web}- "chat": greetings, thanks, and questions about you (the assistant), about which documents the
   user has, or about this conversation itself. "You" and "u" mean the assistant, so "what can you
   do", "who are u" and "how do I use this" are all "chat", whatever the documents are about.
+  Messages that only tell you about the user, or only ask you to remember or forget something, are
+  also "chat".
 
 Then write two things in the language of the documents, even if the user writes in another one:
 - "question": the latest question, complete on its own. Name the topic and keep every instruction
@@ -95,12 +97,13 @@ as a difference, a growth rate or a total of several numbers.
 
 You also keep a memory of the user for future chats. It now holds:
 {known or "(nothing)"}
-- "remember": lasting facts or preferences about the user that the latest request itself states, as
-  short sentences like "Prefers short answers". Only when they say it about themselves or for every
-  answer, with words like "remember", "always", "from now on", "I am". An instruction for one answer,
-  like "explain in Hindi", is not lasting. Usually this is an empty list.
-- "forget": numbers of memories that the latest request withdraws or replaces. Usually empty.
-A request that only asks you to remember or forget something is "chat".
+- "remember": lasting facts and preferences about the user that the latest question itself states.
+  Write one short entry for each, and keep every detail, such as numbers. For example, "remember I am
+  a nurse and always give me 3 examples" gives ["Is a nurse", "Wants 3 examples in every answer"].
+  Only for what they say about themselves or want in every answer, with words like "remember",
+  "always", "from now on" or "I am". An instruction for one answer, like "explain in Hindi", is not
+  lasting. Usually this is an empty list.
+- "forget": numbers of memories that the latest question withdraws or replaces. Usually empty.
 
 Reply with JSON only:
 {{"route": "documents", "question": "...", "queries": ["..."], "documents": [], "calculate": false,
@@ -234,13 +237,15 @@ Answer to check:
 
 Go through the answer claim by claim, including every table cell and every short clause added to the
 end of a sentence. For each one, find the words in the passages that state it. A claim is
-unsupported if the passages do not state it, even when it is true. Different wording, translation,
-simple inferences, headings, remarks about the user, and saying that information is missing are fine.
+unsupported if the passages do not state it, even when it is true. These are fine: correct arithmetic
+on figures in the passages, comparing or ranking what the passages state, different wording, translation,
+simple inferences, headings, remarks about the user, and saying that information is missing.
 
 Quote each unsupported claim from the answer. Use an empty list if there are none.
 
 Then suggest 2 or 3 short questions the user is likely to ask next. Each must be answered by the
-passages, not already answered above, complete on its own, and in the language of the answer.
+passages, not already answered above, complete on its own, and in the language of the answer. Ask
+about the subject, never about the passages, files, rows or queries.
 
 Reply with JSON only:
 {{"unsupported": ["..."], "followups": ["..."]}}"""
@@ -253,8 +258,9 @@ Passages, spread across the document:
 {format_passages(docs)}
 
 Write, in the language of the document:
-- "summary": what it is and what it covers, in 2 short sentences. Name the specific subject, and do
-  not start with "This document".
+- "summary": the most important things it says, in 2 short sentences with specifics. Tell the reader
+  what they would learn, like "Bees lose their way when exposed to common pesticides", instead of
+  listing topics, like "Covers bees and pesticides".
 - "questions": 3 different questions a reader would want answered, which these passages answer.
   Each must be under 12 words and name its topic, so that it makes sense on its own.
 
@@ -280,7 +286,8 @@ Conversation so far:
 
 Latest request: {question}
 
-Split the request into 2 to {limit} research questions that together cover it without overlapping.
+Split the request into 2 to {limit} research questions that together cover it without overlapping. Keep
+to what was asked: do not add a period, place or other condition that the request does not have.
 {RESEARCH_TASKS}
 
 Also write the request itself so that it is complete on its own, keeping every instruction about
@@ -324,7 +331,7 @@ def report_note(findings: list[dict]) -> str:
     questions = "\n".join(f"- {f['question']}" for f in findings if f["answered"])
     missing = "; ".join(f["question"] for f in findings if not f["answered"])
     gaps = (
-        f"- End with a short section on what the documents do not say about: {missing}\n"
+        f"- End with one or two sentences on what the documents do not say about: {missing}\n"
         if missing else ""
     )
     return f"""
@@ -332,7 +339,8 @@ This answer is a research report. Unless the user asked for another length or fo
 fully than usual:
 - Open with the main finding in 2 or 3 sentences, without a heading.
 - Then write sections with short headings that say what was found. Connect findings from different
-  passages, and point out where they disagree. Use a table to compare things.
+  passages, and point out where they disagree.
+- Use one table when comparing things, and do not repeat in the text what it already shows.
 {gaps}Cover these researched questions, in an order that suits the reader:
 {questions}
 """
@@ -351,7 +359,8 @@ Question: {question}
 - Match text with LOWER() or LIKE, using the values shown.
 - Give calculated columns a clear name with AS, such as "Total sales".
 - Include the columns that make the result understandable, such as the name beside its total.
-- For "which is the most", return the top few rows, not only one, so ties can be seen.
+- For "which is the most" or "the least", sort with ORDER BY and return the top 5 with LIMIT. Never
+  filter down to only the winner, because the reader needs something to compare it with.
 - If the tables do not contain what is asked, use an empty string.
 
 Reply with JSON only:

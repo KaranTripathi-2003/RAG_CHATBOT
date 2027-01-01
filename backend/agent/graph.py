@@ -353,7 +353,8 @@ def query_table(state: State) -> dict:
         lines = [" | ".join("" if v is None else str(v) for v in row) for row in rows]
         names = ", ".join(t.name for t in found)
         text = (
-            f"Worked out from all {sum(len(t.rows) for t in found)} rows.\n\n"
+            f"Worked out from all {sum(len(t.rows) for t in found)} rows, to answer: "
+            f"{state['question']}\n\n"
             + "\n".join([" | ".join(columns), *(lines or ["(no matching rows)"])])
             + (f"\n(only the first {len(rows)} results are shown)" if cut else "")
             + f"\n\nQuery: {result.sql}"

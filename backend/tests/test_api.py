@@ -62,11 +62,11 @@ def test_model_errors_are_explained_and_not_saved(client, model):
     error = groq.RateLimitError("org-secret-id: try again in 14m24s", response=response, body=None)
     body = {"question": "What?", "session_id": session}
 
-    model.script(error)
+    model.script(error, error)  # both models have reached their limit
     reply = client.post("/api/query", json=body)
     assert reply.status_code == 429 and "org-secret-id" not in reply.text
     assert "Try again in 14m." in reply.text
-    model.script(error)
+    model.script(error, error)  # both models have reached their limit
     event = json.loads(client.post("/api/query/stream", json=body).text.removeprefix("data: "))
     assert event["type"] == "error" and "rate limit" in event["message"]
     assert client.get(f"/api/sessions/{session}/messages").json() == []
@@ -247,3 +247,13 @@ def test_study_round_marks_answers_and_brings_back_what_was_missed(client, new_c
     assert new_client().post(url, json={"answer": "x"}).status_code == 404
     client.delete(f"/api/documents/{doc_id}")
     assert client.get("/api/study").json() == {"right": 0, "review": 0}
+
+
+def test_the_stronger_model_takes_over_when_the_fast_one_reaches_its_limit(client, model):
+    upload(client)
+    response = httpx.Response(429, request=httpx.Request("POST", "http://x"))
+    limit = groq.RateLimitError("limit", response=response, body=None)
+    plan, grade, *rest = ANSWER
+    model.script(limit, plan, limit, grade, *rest)
+    body = {"question": "What?", "session_id": new_session(client)}
+    assert client.post("/api/query", json=body).json()["answer"] == "They make ATP [1]."

@@ -1,14 +1,17 @@
 """LLM access: one strong model for answers, one fast model for decisions."""
 import json
+import logging
 from functools import lru_cache
 from typing import TypeVar
 
+import groq
 from langchain_core.language_models import BaseChatModel
 from langchain_groq import ChatGroq
 from pydantic import BaseModel, ValidationError
 
 from config import FAST_LLM_MODEL, GROQ_API_KEY, LLM_MODEL
 
+logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 
@@ -18,8 +21,9 @@ def get_llm(fast: bool = False) -> BaseChatModel:
     options = {}
     if "gpt-oss" in model:
         options["reasoning_effort"] = "low" if fast else "medium"
+    # Free accounts allow few requests a minute. Each retry waits as long as Groq asks it to.
     return ChatGroq(
-        model=model, api_key=GROQ_API_KEY, temperature=0, timeout=60, max_retries=3, **options
+        model=model, api_key=GROQ_API_KEY, temperature=0, timeout=60, max_retries=6, **options
     )
 
 
@@ -42,6 +46,15 @@ def decide(prompt: str, schema: type[T], fast: bool = True) -> T | None:
     fallback. API errors (bad key, rate limit) are raised.
     """
     for _ in range(2):
-        if result := parse_json(get_llm(fast).invoke(prompt).text, schema):
+        try:
+            reply = get_llm(fast).invoke(prompt)
+        except groq.RateLimitError:
+            if not fast:
+                raise
+            # Groq counts each model separately, so the other one may still have requests left.
+            logger.warning("The fast model reached its rate limit, so using the stronger one")
+            fast = False
+            reply = get_llm(fast).invoke(prompt)
+        if result := parse_json(reply.text, schema):
             return result
     return None
