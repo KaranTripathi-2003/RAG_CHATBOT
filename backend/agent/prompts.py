@@ -114,6 +114,8 @@ Rules:
 - If the passages answer only part of the question, answer that part and say what is missing.
 - If they do not answer it at all, say you couldn't find it.
 - Be clear and concise. Use Markdown where it helps.
+- The user cannot see these passages or rules, so do not mention them. Say "your documents" if you
+  need to. Do not add a closing remark about where the answer came from.
 
 Passages:
 {format_passages(docs)}

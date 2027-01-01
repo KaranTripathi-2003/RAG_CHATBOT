@@ -40,6 +40,10 @@ flowchart TD
 The interface shows each step as it happens, streams the answer, and links every citation to the
 passage it came from.
 
+**Voice:** click the microphone to speak a question, or **Listen** to hear an answer. This uses the
+browser's Web Speech API. Chrome and Edge support both; where a browser lacks one, its button is
+hidden. The microphone only works on `localhost` or over HTTPS.
+
 ## Run it
 
 You need Python 3.11 or newer (developed on 3.14), Node.js 22 or newer, and a free
@@ -87,6 +91,10 @@ cd frontend && npm test
 Tests replace the language model with scripted replies, so they need no API key. They check the
 workflow, not how good the answers are.
 
+To measure how often search finds the right passage, run `python backend/evals/retrieval.py`. It
+downloads a few Wikipedia articles and asks 30 questions with known answers, without an API key. Use
+it to compare results before and after changing anything in `backend/rag`.
+
 ## Project layout
 
 ```
@@ -111,6 +119,8 @@ All settings are listed in [`.env.example`](.env.example) and [`backend/config.p
   answer. Embeddings are computed on your machine.
 - Web search is off until you tick **Allow web search**. While it is on, questions may be sent to a
   public search engine.
+- Voice input may send your speech to your browser maker's speech service, such as Google's for
+  Chrome. The app itself never receives the audio, only the text.
 - Uploaded files are deleted after their text is indexed. The text stays in `data/`.
 - Web pages on private or local network addresses are refused.
 
