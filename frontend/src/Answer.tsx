@@ -1,9 +1,10 @@
-import { Check, ChevronRight, Copy, LoaderCircle, TriangleAlert } from "lucide-react";
-import { useState } from "react";
+import { Check, ChevronRight, Copy, LoaderCircle, Square, TriangleAlert, Volume2 } from "lucide-react";
+import { useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Message, Source, Step } from "./api";
 import { Logo } from "./Logo";
+import { speechParts, useReadAloud } from "./speech";
 
 export type ShowSources = (sources: Source[], active: number) => void;
 
@@ -110,6 +111,8 @@ export function LiveAnswer({ steps, text }: { steps: Step[]; text: string }) {
 
 export function Answer({ message, onShow }: { message: Message; onShow: ShowSources }) {
   const { content, sources, steps, grounded } = message;
+  const body = useRef<HTMLDivElement>(null);
+  const voice = useReadAloud();
   // Several passages often come from one file, so list each file once.
   const files = [...new Map(sources.map((s) => [s.source, s])).values()];
   return (
@@ -122,7 +125,7 @@ export function Answer({ message, onShow }: { message: Message; onShow: ShowSour
             <TriangleAlert size={17} aria-hidden /> Some of this may not be supported by your sources. Check it before relying on it.
           </p>
         )}
-        <Prose text={content} sources={sources} onShow={onShow} />
+        <div ref={body}><Prose text={content} sources={sources} onShow={onShow} /></div>
         <div className="answer-foot">
           {files.map((s) => (
             <button key={s.source} className="file" title={s.source} onClick={() => onShow(sources, s.number)}>
@@ -130,6 +133,15 @@ export function Answer({ message, onShow }: { message: Message; onShow: ShowSour
             </button>
           ))}
           <CopyButton text={content} />
+          {voice.supported && (
+            <button
+              className="copy"
+              onClick={() => (voice.speaking ? voice.stop() : voice.speak(speechParts(body.current!)))}
+            >
+              {voice.speaking ? <Square size={14} aria-hidden /> : <Volume2 size={15} aria-hidden />}
+              {voice.speaking ? "Stop" : "Listen"}
+            </button>
+          )}
         </div>
       </div>
     </article>
