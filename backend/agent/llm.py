@@ -35,13 +35,13 @@ def parse_json(text: str, schema: type[T]) -> T | None:
     return None
 
 
-def decide(prompt: str, schema: type[T]) -> T | None:
-    """Ask the fast model for a JSON decision.
+def decide(prompt: str, schema: type[T], fast: bool = True) -> T | None:
+    """Ask for a JSON decision, from the fast model unless told otherwise.
 
     Returns None when the model twice fails to give valid JSON, so each step can choose a safe
     fallback. API errors (bad key, rate limit) are raised.
     """
     for _ in range(2):
-        if result := parse_json(get_llm(fast=True).invoke(prompt).text, schema):
+        if result := parse_json(get_llm(fast).invoke(prompt).text, schema):
             return result
     return None

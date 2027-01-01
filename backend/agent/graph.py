@@ -26,12 +26,15 @@ from config import (
     MAX_REGENERATIONS,
     MAX_REWRITES,
     MAX_SUMMARY_CHUNKS,
+    RETRIEVAL_K,
     WEB_SEARCH_ENABLED,
 )
 from rag import retriever, store
 
 logger = logging.getLogger(__name__)
 
+# Named because the library's automatic choice often returns nothing.
+WEB_ENGINES = ("duckduckgo", "bing", "brave")
 NOT_FOUND = "I couldn't find anything about this in your documents."
 
 
@@ -42,9 +45,14 @@ class Plan(BaseModel):
     documents: list[int] = Field(default_factory=list)
 
 
+class Part(BaseModel):
+    part: str
+    passages: list[int]
+
+
 class Grade(BaseModel):
-    relevant: list[int]
-    sufficient: bool
+    """Which passages answer each part of the question."""
+    parts: list[Part] = Field(min_length=1)
 
 
 class Rewrite(BaseModel):
@@ -52,8 +60,7 @@ class Rewrite(BaseModel):
 
 
 class Verdict(BaseModel):
-    grounded: bool
-    problem: str = ""
+    unsupported: list[str]  # claims quoted from the answer
 
 
 class State(TypedDict, total=False):
@@ -74,6 +81,8 @@ class State(TypedDict, total=False):
     seen: Annotated[list[str], operator.add]  # ids already graded
     documents: list[Document]  # passages the answer may use
     sufficient: bool
+    missing: list[str]  # parts of the question no passage answers yet
+    exhausted: bool  # another search is unlikely to find anything new
     rewrites: int
     note: str
     feedback: str
@@ -86,6 +95,10 @@ class State(TypedDict, total=False):
 
 def _step(node: str, title: str, detail: str = "") -> list[dict]:
     return [{"node": node, "title": title, "detail": detail}]
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}" + ("" if number == 1 else "s")
 
 
 def _clean_queries(queries: list[str], limit: int) -> list[str]:
@@ -134,10 +147,12 @@ def retrieve(state: State) -> dict:
     fresh = [d for d in found if d.id not in seen]
     return {
         "candidates": fresh,
+        # Fewer results than asked for means the search already returned every chunk there is.
+        "exhausted": not fresh or len(found) < RETRIEVAL_K,
         "seen": [d.id for d in fresh],
         "tried": state["queries"],
         "steps": _step(
-            "retrieve", f"Found {len(fresh)} new passages", "; ".join(state["queries"])
+            "retrieve", f"Found {_count(len(fresh), 'new passage')}", "; ".join(state["queries"])
         ),
     }
 
@@ -156,26 +171,28 @@ def grade(state: State) -> dict:
             "sufficient": True,
             "steps": _step("grade", "Kept the top search results"),
         }
-    relevant = set(result.relevant)
+    relevant = {n for part in result.parts for n in part.passages if 1 <= n <= len(pool)}
+    missing = [p.part for p in result.parts if not relevant.intersection(p.passages)]
     # Never drop a passage an earlier round accepted.
     documents = kept + [
         d for n, d in enumerate(pool, start=1) if n > len(kept) and n in relevant
     ]
     documents = documents[:MAX_CONTEXT_CHUNKS]
-    sufficient = result.sufficient and bool(documents)
     return {
         "documents": documents,
-        "sufficient": sufficient,
+        "sufficient": not missing,
+        "missing": missing,
         "steps": _step(
             "grade",
-            f"Kept {len(documents)} relevant passages",
-            "Enough to answer" if sufficient else "Not enough to answer fully",
+            f"Kept {_count(len(documents), 'relevant passage')}",
+            f"Still missing: {'; '.join(missing)}" if missing else "Enough to answer",
         ),
     }
 
 
 def rewrite(state: State) -> dict:
-    result = llm.decide(prompts.rewrite(state["question"], state["tried"]), Rewrite)
+    missing = state.get("missing") or [state["question"]]
+    result = llm.decide(prompts.rewrite(state["question"], missing, state["tried"]), Rewrite)
     queries = _clean_queries(result.queries if result else [], 2) or [state["question"]]
     return {
         "queries": queries,
@@ -198,17 +215,23 @@ def read_documents(state: State) -> dict:
     return {
         "documents": chunks,
         "note": note,
-        "steps": _step("read_documents", f"Read {len(chunks)} of {total} sections"),
+        "steps": _step("read_documents", f"Read {len(chunks)} of {_count(total, 'section')}"),
     }
 
 
 def web_search(state: State) -> dict:
-    query = state["question"]
-    try:
-        results = DDGS(timeout=10).text(query, max_results=5)
-    except Exception as error:  # the search site being down should not fail the answer
-        logger.warning("Web search failed: %s", error)
-        return {"steps": _step("web_search", "Web search is unavailable", query)}
+    # After a document search, look only for what the documents did not answer.
+    query = state["queries"][0] if state["route"] == "web" else (
+        state.get("missing") or [state["question"]]
+    )[0]
+    for engine in WEB_ENGINES:
+        try:
+            results = DDGS(timeout=10).text(query, max_results=5, backend=engine)
+            break
+        except Exception as error:  # blocked or no results, so try the next one
+            logger.warning("Web search with %s failed: %s", engine, error)
+    else:
+        return {"steps": _step("web_search", "Web search found nothing", query)}
     docs = [
         Document(
             id=f"web:{r['href']}",
@@ -219,7 +242,7 @@ def web_search(state: State) -> dict:
     ]
     return {
         "documents": state["documents"] + docs,
-        "steps": _step("web_search", f"Found {len(docs)} web results", query),
+        "steps": _step("web_search", f"Found {_count(len(docs), 'web result')}", query),
     }
 
 
@@ -256,18 +279,20 @@ def generate(state: State, writer: StreamWriter) -> dict:
 
 
 def verify(state: State) -> dict:
+    # The stronger model is better at spotting a true fact that the passages never mention.
     result = llm.decide(
-        prompts.verify(state["question"], state["answer"], state["documents"]), Verdict
+        prompts.verify(state["question"], state["answer"], state["documents"]), Verdict, fast=False
     )
     if result is None:
         return {"grounded": "unchecked", "steps": _step("verify", "Could not check the answer")}
-    if result.grounded:
+    if not result.unsupported:
         return {"grounded": "yes", "steps": _step("verify", "Checked against the sources")}
+    problem = "; ".join(result.unsupported)
     return {
         "grounded": "no",
-        "feedback": result.problem or "Some claims are not supported by the passages.",
+        "feedback": problem,
         "regenerations": state["regenerations"] + 1,
-        "steps": _step("verify", "Found unsupported claims", result.problem),
+        "steps": _step("verify", "Found unsupported claims", problem),
     }
 
 
@@ -283,8 +308,7 @@ def after_plan(state: State) -> str:
 def after_grade(state: State) -> str:
     if state["sufficient"]:
         return "generate"
-    has_library = bool(state["library"]) or bool(state.get("seen"))
-    if has_library and state["rewrites"] < MAX_REWRITES:
+    if not state["exhausted"] and state["rewrites"] < MAX_REWRITES:
         return "rewrite"
     return "web_search" if state["allow_web"] else "generate"
 
@@ -345,7 +369,7 @@ def cited_sources(answer: str, docs: list[Document]) -> list[dict]:
             "page": docs[n - 1].metadata.get("page"),
             "url": docs[n - 1].metadata.get("url"),
             "web": docs[n - 1].metadata.get("web", False),
-            "snippet": docs[n - 1].page_content[:500],
+            "snippet": docs[n - 1].page_content,
         }
         for n in numbers if 1 <= n <= len(docs)
     ]

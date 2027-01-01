@@ -32,10 +32,10 @@ flowchart TD
 | Step | What it does |
 | --- | --- |
 | **Plan** | Picks a route, rewrites follow-ups such as "and the second one?" so they stand alone, and splits complex questions into up to three searches |
-| **Search** | Combines meaning-based (vector) and exact-word (BM25) search with reciprocal rank fusion |
-| **Grade** | Drops irrelevant passages and decides whether the rest can answer the question |
-| **Rewrite** | Searches again with different words, up to `MAX_REWRITES` times |
-| **Verify** | Checks the answer against its sources, corrects it once, and shows a warning if it still fails |
+| **Search** | Combines meaning-based (vector) and exact-word (BM25) search with reciprocal rank fusion, and keeps one long document from hiding shorter ones |
+| **Grade** | Finds the passages that answer each part of the question, drops the rest, and notes which parts are still missing |
+| **Rewrite** | Searches again for the missing parts with different words, up to `MAX_REWRITES` times, and stops early once nothing new turns up |
+| **Verify** | Looks for claims the sources do not state, rewrites the answer once without them, and shows a warning if it still fails |
 
 The interface shows each step as it happens, streams the answer, and links every citation to the
 passage it came from.
@@ -118,7 +118,8 @@ All settings are listed in [`.env.example`](.env.example) and [`backend/config.p
 
 - Scanned PDFs have no text to read. Run OCR on them first.
 - Summaries of long documents use an even sample of sections, and the answer says so.
-- Each question takes at least three or four model calls, so Groq's free tier can hit its rate limit.
+- A typical question takes four model calls, two to each model. Groq accounts limited to 100 requests
+  a day per model can therefore answer about 50 questions a day.
 - Storage is local (SQLite and Chroma), which suits one server process.
 - There is no limit on login attempts. Add one, and HTTPS, before putting this on the internet.
 

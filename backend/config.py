@@ -48,8 +48,8 @@ CORS_ORIGINS = [
 
 # Models
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
-LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")  # writes answers
-FAST_LLM_MODEL = os.getenv("FAST_LLM_MODEL", "openai/gpt-oss-20b")  # plans, grades, checks
+LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")  # writes and checks answers
+FAST_LLM_MODEL = os.getenv("FAST_LLM_MODEL", "openai/gpt-oss-20b")  # plans, grades, rewrites searches
 EMBED_MODEL = os.getenv("EMBED_MODEL", "all-MiniLM-L6-v2")
 
 # Ingestion

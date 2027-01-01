@@ -36,6 +36,15 @@ def test_exact_terms_are_found_and_users_are_isolated():
     assert hybrid_search(["XK-4471"], "nobody") == []
 
 
+def test_a_long_document_does_not_hide_a_short_one():
+    user = uuid.uuid4().hex
+    add(user, *[f"ATP energy ATP energy plant leaf {i}" for i in range(60)])
+    short = add(user, "Animal mitochondria and many other unrelated lecture topics also cover ATP")
+    found = hybrid_search(["ATP energy"], user, k=5)
+    assert len(found) == 6
+    assert found[-1].metadata["doc_id"] == short
+
+
 def test_chunks_keep_reading_order_and_delete_is_scoped_to_the_owner():
     user = uuid.uuid4().hex
     doc_id = add(user, *[f"part {i}" for i in range(12)])
@@ -66,6 +75,41 @@ def test_loaders(tmp_path):
     (tmp_path / "empty.txt").write_text("  ")
     with pytest.raises(ValueError, match="No readable text"):
         load_document(str(tmp_path / "empty.txt"), "empty.txt")
+
+
+def make_pdf(*pages):
+    """The smallest PDF with one line of text per page."""
+    kids = " ".join(f"{i * 2 + 4} 0 R" for i in range(len(pages)))
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Kids [{kids}] /Count {len(pages)} >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    for i, text in enumerate(pages):
+        stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET"
+        objects.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {i * 2 + 5} 0 R "
+            "/Resources << /Font << /F1 3 0 R >> >> >>"
+        )
+        objects.append(f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream")
+    body, offsets = "%PDF-1.4\n", []
+    for number, content in enumerate(objects, start=1):
+        offsets.append(len(body))
+        body += f"{number} 0 obj\n{content}\nendobj\n"
+    table = "".join(f"{offset:010} 00000 n \n" for offset in offsets)
+    size = len(objects) + 1
+    return (
+        f"{body}xref\n0 {size}\n0000000000 65535 f \n{table}"
+        f"trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{len(body)}\n%%EOF"
+    ).encode()
+
+
+def test_pdf_pages_are_numbered_and_blank_ones_skipped(tmp_path):
+    (tmp_path / "a.pdf").write_bytes(make_pdf("First page", "", "Third page"))
+    docs = load_document(str(tmp_path / "a.pdf"), "a.pdf")
+    assert [(d.page_content.strip(), d.metadata["page"]) for d in docs] == [
+        ("First page", 1), ("Third page", 3),
+    ]
 
 
 def test_documents_from_the_first_version_show_their_real_name():

@@ -22,7 +22,7 @@ def new_session(client):
 
 ANSWER = (
     {"route": "documents", "question": "q", "queries": ["mitochondria"]},
-    {"relevant": [1], "sufficient": True}, "They make ATP [1].", {"grounded": True},
+    {"parts": [{"part": "q", "passages": [1]}]}, "They make ATP [1].", {"unsupported": []},
 )
 
 
@@ -58,12 +58,13 @@ def test_stream_sends_steps_then_tokens_then_final(client, model):
 def test_model_errors_are_explained_and_not_saved(client, model):
     session = new_session(client)
     response = httpx.Response(429, request=httpx.Request("POST", "http://x"))
-    error = groq.RateLimitError("org-secret-id", response=response, body=None)
+    error = groq.RateLimitError("org-secret-id: try again in 14m24s", response=response, body=None)
     body = {"question": "What?", "session_id": session}
 
     model.script(error)
     reply = client.post("/api/query", json=body)
     assert reply.status_code == 429 and "org-secret-id" not in reply.text
+    assert "Try again in 14m." in reply.text
     model.script(error)
     event = json.loads(client.post("/api/query/stream", json=body).text.removeprefix("data: "))
     assert event["type"] == "error" and "rate limit" in event["message"]

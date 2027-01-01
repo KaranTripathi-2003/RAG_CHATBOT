@@ -1,5 +1,6 @@
 """Chroma vector store. Every read and write is scoped to one user."""
 import re
+import threading
 from functools import lru_cache
 
 from langchain_chroma import Chroma
@@ -10,6 +11,8 @@ from config import CHROMA_DIR, EMBED_MODEL
 
 ADD_BATCH = 1000  # Chroma rejects very large single inserts
 
+_lock = threading.Lock()
+
 
 @lru_cache(maxsize=1)
 def get_embeddings():
@@ -17,12 +20,17 @@ def get_embeddings():
 
 
 @lru_cache(maxsize=1)
-def get_vector_store() -> Chroma:
+def _open_store() -> Chroma:
     return Chroma(
         persist_directory=CHROMA_DIR,
         embedding_function=get_embeddings(),
         collection_name="my_notes",
     )
+
+
+def get_vector_store() -> Chroma:
+    with _lock:  # lru_cache alone would let two first requests each load the model
+        return _open_store()
 
 
 def source_name(doc: Document) -> str:

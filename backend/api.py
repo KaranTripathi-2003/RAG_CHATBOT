@@ -1,8 +1,11 @@
 import json
 import logging
 import os
+import re
+import threading
 import uuid
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 
 import groq
 import requests
@@ -26,11 +29,26 @@ from auth import (
 from database import ChatMessage, ChatSession, Document, SessionLocal, User, get_db
 from rag.chunker import split_documents
 from rag.loader import LOADERS, load_document, load_from_url
-from rag.store import delete_chunks, store_chunks
+from rag.store import delete_chunks, get_vector_store, store_chunks
 
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="Ask My Notes API", version="3.0.0")
+
+def load_model() -> None:
+    try:
+        get_vector_store()
+    except Exception:  # the next upload or question tries again and reports it
+        logger.exception("Could not load the embedding model")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    # Loading takes a while, so start now instead of making the first upload wait for it.
+    threading.Thread(target=load_model, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Ask My Notes API", version="3.0.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware, allow_origins=config.CORS_ORIGINS, allow_methods=["*"], allow_headers=["*"]
 )
@@ -313,7 +331,8 @@ def describe_error(error: Exception) -> tuple[int, str]:
     if isinstance(error, groq.AuthenticationError):
         return 503, "The server's GROQ_API_KEY was rejected by Groq."
     if isinstance(error, groq.RateLimitError):
-        return 429, "The Groq rate limit was reached. Wait a minute and try again."
+        wait = re.search(r"try again in ((?:\d+h)?(?:\d+m)?)", str(error))  # skips mere seconds
+        return 429, f"The Groq rate limit was reached. Try again in {(wait and wait[1]) or '1m'}."
     if isinstance(error, groq.APIError):
         return 502, "The language model is unavailable right now. Try again shortly."
     return 500, "Something went wrong while answering."

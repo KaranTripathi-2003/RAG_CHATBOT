@@ -1,4 +1,5 @@
 import uuid
+from datetime import date
 
 import pytest
 from langchain_core.documents import Document
@@ -33,13 +34,15 @@ def web(monkeypatch):
     """Records web searches and returns one result, or raises if `web.error` is set."""
 
     class FakeSearch:
-        calls, error = [], None
+        calls, error, broken_engines = [], None, ()
 
         def __init__(self, **_):
             pass
 
-        def text(self, query, max_results):
+        def text(self, query, max_results, backend):
             FakeSearch.calls.append(query)
+            if backend in FakeSearch.broken_engines:
+                raise RuntimeError("No results found.")
             if FakeSearch.error:
                 raise FakeSearch.error
             return [{"title": "News", "href": "https://example.com/n", "body": "It rained."}]
@@ -58,9 +61,13 @@ def plan(route="documents", *queries, **extra):
     return {"route": route, "question": "standalone question", "queries": list(queries), **extra}
 
 
-GOOD = {"relevant": [1], "sufficient": True}
-NONE = {"relevant": [], "sufficient": False}
-OK = {"grounded": True}
+def graded(**parts):
+    return {"parts": [{"part": p, "passages": n} for p, n in parts.items()]}
+
+
+GOOD = graded(all=[1])
+NONE = graded(all=[])
+OK = {"unsupported": []}
 
 
 def test_answers_with_cited_source(model, library):
@@ -70,23 +77,47 @@ def test_answers_with_cited_source(model, library):
     assert final["answer"] == "They make ATP [1]."
     assert final["grounded"] == "yes"
     assert [s["source"] for s in final["sources"]] == ["bio.txt"]
-    assert "Mitochondria" in final["sources"][0]["snippet"]
+    assert final["sources"][0]["snippet"] == "Mitochondria make ATP for the cell."
     assert "".join(e["text"] for e in events if e["type"] == "token") == "They make ATP [1]."
 
 
-def test_rewrites_until_found_and_stops_at_the_limit(model, library):
-    partial = {"relevant": [1], "sufficient": False}
-    model.script(plan("documents", "atp"), partial, {"queries": ["energy"]}, {"queries": ["power"]},
-                 "Partly [1].", OK)
+@pytest.fixture
+def searches(monkeypatch):
+    """Replaces search. Each query returns the numbered passages listed for it."""
+    results = {}
+
+    def search(queries, user_id, doc_ids):
+        return [
+            Document(id=str(n), page_content=f"passage {n}", metadata={"source": f"{n}.txt"})
+            for n in results[queries[0]]
+        ]
+
+    monkeypatch.setattr(graph.retriever, "hybrid_search", search)
+    return results
+
+
+def test_rewrites_until_found_and_stops_at_the_limit(model, library, searches):
+    searches.update(a=range(6), b=range(6, 12), c=range(12, 18))
+    partial = graded(first=[1], second=[])
+    model.script(plan("documents", "a"), partial, {"queries": ["b"]}, NONE, {"queries": ["c"]},
+                 graded(first=[2], second=[]), "Partly [1][2].", OK)
     final, nodes, _ = ask("?", library)
-    # The library is tiny, so later searches find nothing new and need no grading call.
     assert nodes.count("rewrite") == 2
-    assert nodes[-2:] == ["generate", "verify"]
-    assert len(final["sources"]) == 1  # the early find survived the later empty rounds
+    assert "Still missing:\n- second" in model.prompts[2]
+    # Passage 0 was kept from the first round, although later rounds did not pick it again.
+    assert [s["source"] for s in final["sources"]] == ["0.txt", "12.txt"]
+
+
+def test_stops_searching_when_nothing_new_turns_up(model, library, searches):
+    searches.update(a=range(6), b=range(6))
+    model.script(plan("documents", "a"), NONE, {"queries": ["b"]})
+    _, nodes, _ = ask("?", library)
+    assert nodes == ["plan", "retrieve", "grade", "rewrite", "retrieve", "grade"]
 
 
 def test_nothing_relevant_gives_not_found_without_asking_the_model(model, library):
-    model.script(plan("documents", "xylophone"), NONE, {"queries": ["a"]}, {"queries": ["b"]})
+    # Three chunks are all there is, so the first search saw everything and is not repeated.
+    model.script(plan("documents", "xylophone"), NONE)
     final, nodes, _ = ask("?", library)
     assert final["answer"] == graph.NOT_FOUND
     assert final["sources"] == []
@@ -94,8 +125,7 @@ def test_nothing_relevant_gives_not_found_without_asking_the_model(model, librar
 
 
 def test_falls_back_to_web_only_when_allowed(model, library, web):
-    model.script(plan("documents", "rain"), NONE, {"queries": ["a"]}, {"queries": ["b"]},
-                 "It rained [1].", OK)
+    model.script(plan("documents", "rain"), NONE, "It rained [1].", OK)
     final, nodes, _ = ask("?", library, allow_web=True)
     assert "web_search" in nodes
     assert final["sources"][0]["url"] == "https://example.com/n"
@@ -109,6 +139,15 @@ def test_web_route_is_refused_when_not_allowed(model, library, web):
     assert web.calls == []
 
 
+def test_web_search_tries_the_next_engine(model, library, web):
+    web.broken_engines = (graph.WEB_ENGINES[0],)
+    model.script(plan("web", "rain today"), "It rained [1].", OK)
+    final, _, _ = ask("?", library, allow_web=True)
+    assert final["sources"][0]["web"] is True
+    assert web.calls == ["rain today"] * 2
+    assert str(date.today().year) in model.prompts[0]  # so "latest" means now
+
+
 def test_web_failure_still_answers(model, library, web):
     web.error = RuntimeError("blocked")
     model.script(plan("web", "rain"))
@@ -117,13 +156,13 @@ def test_web_failure_still_answers(model, library, web):
 
 
 def test_unsupported_answer_is_corrected_once_then_flagged(model, library):
-    bad = {"grounded": False, "problem": "The date is invented"}
+    bad = {"unsupported": ["signed in 1999"]}
     model.script(plan("documents", "atp"), GOOD, "Bad [1].", bad, "Still bad [1].", bad)
     final, nodes, events = ask("?", library)
     assert nodes.count("generate") == 2
     assert final["answer"] == "Still bad [1]."
     assert final["grounded"] == "no"
-    assert "The date is invented" in model.prompts[4]
+    assert "signed in 1999" in model.prompts[4]
     assert [e["type"] for e in events].count("reset") == 1
 
 
@@ -180,6 +219,6 @@ def test_normalize_citations(text, expected):
 
 
 def test_parse_json_skips_text_around_the_object():
-    reply = 'Given {x}, I say:\n```json\n{"relevant": [1], "sufficient": true}\n```'
-    assert parse_json(reply, graph.Grade) == graph.Grade(relevant=[1], sufficient=True)
+    reply = 'Given {x}, I say:\n```json\n{"parts": [{"part": "a", "passages": [1]}]}\n```'
+    assert parse_json(reply, graph.Grade) == graph.Grade.model_validate(graded(a=[1]))
     assert parse_json("no json", graph.Grade) is None

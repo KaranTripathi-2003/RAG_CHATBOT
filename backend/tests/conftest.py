@@ -64,7 +64,7 @@ class ScriptedLLM:
 @pytest.fixture(autouse=True)
 def fake_embeddings(monkeypatch):
     embeddings = WordEmbeddings()
-    store.get_vector_store.cache_clear()
+    store._open_store.cache_clear()
     monkeypatch.setattr(store, "get_embeddings", lambda: embeddings)
 
 
