@@ -15,7 +15,7 @@ MAX_PAGE_BYTES = 5 * 1024 * 1024
 MAX_REDIRECTS = 5
 
 
-def _read_text(path: str) -> str:
+def read_text(path: str) -> str:
     with open(path, "rb") as f:
         data = f.read()
     try:
@@ -44,12 +44,12 @@ def _load_docx(path: str) -> list[Document]:
 
 
 def _load_csv(path: str) -> list[Document]:
-    rows = csv.DictReader(_read_text(path).splitlines(keepends=True), restval="", restkey="extra")
+    rows = csv.DictReader(read_text(path).splitlines(keepends=True), restval="", restkey="extra")
     return [Document(page_content="\n".join(f"{k}: {v}" for k, v in row.items())) for row in rows]
 
 
 def _load_txt(path: str) -> list[Document]:
-    return [Document(page_content=_read_text(path))]
+    return [Document(page_content=read_text(path))]
 
 
 LOADERS = {

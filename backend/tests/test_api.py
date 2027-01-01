@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 import config
+from database import DocumentTable, SessionLocal
 
 
 def upload(client, name="bio.txt", data=b"Mitochondria make ATP."):
@@ -61,11 +62,11 @@ def test_model_errors_are_explained_and_not_saved(client, model):
     error = groq.RateLimitError("org-secret-id: try again in 14m24s", response=response, body=None)
     body = {"question": "What?", "session_id": session}
 
-    model.script(error)
+    model.script(error, error)  # both models have reached their limit
     reply = client.post("/api/query", json=body)
     assert reply.status_code == 429 and "org-secret-id" not in reply.text
     assert "Try again in 14m." in reply.text
-    model.script(error)
+    model.script(error, error)  # both models have reached their limit
     event = json.loads(client.post("/api/query/stream", json=body).text.removeprefix("data: "))
     assert event["type"] == "error" and "rate limit" in event["message"]
     assert client.get(f"/api/sessions/{session}/messages").json() == []
@@ -139,3 +140,120 @@ def test_database_from_the_first_version_is_upgraded(tmp_path):
             env={**os.environ, "DATA_DIR": str(tmp_path)}, capture_output=True, text=True, check=False,
         )
         assert result.stdout.strip() == "old message None", result.stderr
+
+
+def test_overview_is_written_once_and_kept(client, new_client, model):
+    doc_id = upload(client).json()["doc_id"]
+    model.script({"summary": "How cells get energy.", "questions": ["What makes ATP?", " "]})
+    for _ in range(2):  # the second time must not call the model
+        reply = client.post(f"/api/documents/{doc_id}/overview").json()
+        assert reply == {"summary": "How cells get energy.", "questions": ["What makes ATP?"]}
+    assert "Mitochondria make ATP." in model.prompts[0]
+    assert client.get("/api/documents").json()[0]["summary"] == "How cells get energy."
+    assert new_client().post(f"/api/documents/{doc_id}/overview").status_code == 404
+
+    other = upload(client, "b.txt").json()["doc_id"]
+    model.script("no json", "no json")
+    assert client.post(f"/api/documents/{other}/overview").status_code == 502
+
+
+def test_followups_are_saved_with_the_answer(client, model):
+    upload(client)
+    session = new_session(client)
+    model.script(*ANSWER[:3], {"unsupported": [], "followups": ["What uses ATP?"]})
+    body = client.post("/api/query", json={"question": "What?", "session_id": session}).json()
+    assert body["followups"] == ["What uses ATP?"]
+    messages = client.get(f"/api/sessions/{session}/messages").json()
+    assert messages[1]["followups"] == ["What uses ATP?"]
+
+
+def test_csv_rows_can_be_calculated_and_are_deleted_with_the_file(client, model):
+    doc_id = upload(client, "s.csv", b"Item,Price\nPen,2\nBook,5\n").json()["doc_id"]
+    model.script(
+        {"route": "table"}, {"sql": 'SELECT SUM("Price") AS total FROM t1'}, "7 [1].", {"unsupported": []},
+    )
+    body = {"question": "Total?", "session_id": new_session(client)}
+    assert "total\n7" in client.post("/api/query", json=body).json()["sources"][0]["snippet"]
+    client.delete(f"/api/documents/{doc_id}")
+    with SessionLocal() as db:
+        assert db.get(DocumentTable, doc_id) is None
+
+
+def test_memories_last_across_chats_until_replaced_or_deleted(client, new_client, model):
+    def say(text, *replies):
+        model.script(*replies)
+        body = {"question": text, "session_id": new_session(client)}
+        return client.post("/api/query", json=body).json()
+
+    upload(client)
+    reply = say("Always answer in Hindi",
+                {"route": "chat", "remember": ["Wants answers in Hindi", " "]}, "I will.")
+    assert reply["steps"][1]["detail"] == "Wants answers in Hindi"
+    assert "- Wants answers in Hindi" in model.prompts[1]  # so the reply can confirm it
+
+    say("What?", *ANSWER)  # a different chat
+    assert "- Wants answers in Hindi" in model.prompts[2]
+    say("English from now on",
+        {"route": "chat", "remember": ["Wants answers in English"], "forget": [1, 9]}, "Sure.")
+    (memory,) = client.get("/api/memories").json()
+    assert memory["text"] == "Wants answers in English"
+
+    stranger = new_client()
+    assert stranger.get("/api/memories").json() == []
+    assert stranger.delete(f"/api/memories/{memory['id']}").status_code == 404
+    assert client.delete(f"/api/memories/{memory['id']}").status_code == 200
+    assert client.get("/api/memories").json() == []
+
+
+def test_only_the_newest_memories_are_kept(client, model, monkeypatch):
+    monkeypatch.setattr(config, "MAX_MEMORIES", 2)
+    session = new_session(client)
+    for remember in (["a", "b"], ["c", "C", "B"]):
+        model.script({"route": "chat", "remember": remember}, "Ok.")
+        client.post("/api/query", json={"question": "?", "session_id": session})
+    assert [m["text"] for m in client.get("/api/memories").json()] == ["C", "c"]
+
+
+def card(number, passage=1):
+    return {"question": f"Q{number}?", "answer": f"A{number}", "passage": passage}
+
+
+def test_study_round_marks_answers_and_brings_back_what_was_missed(client, new_client, model):
+    assert client.post("/api/study/rounds", json={}).status_code == 400  # no documents yet
+    doc_id = upload(client).json()["doc_id"]
+    model.script({"cards": [card(1), card(2), card(3, passage=9), card(4), card(5), card(6), card(7)]})
+    cards = client.post("/api/study/rounds", json={"doc_ids": [doc_id]}).json()["cards"]
+    assert [c["question"] for c in cards] == ["Q1?", "Q2?", "Q4?", "Q5?", "Q6?"]  # 9 does not exist
+    assert "answer" not in cards[0] and cards[0]["review"] is False
+
+    def answer(number, text, **options):
+        url = f"/api/study/cards/{cards[number]['id']}/answer"
+        return client.post(url, json={"answer": text, **options}).json()
+
+    model.script({"result": "right", "feedback": "Yes."}, {"result": "right", "feedback": "Better."})
+    assert answer(0, "ATP")["result"] == "right"
+    missed = answer(1, " ")  # "I don't know" needs no model
+    assert (missed["result"], missed["answer"], missed["passage"]) == ("wrong", "A2", "Mitochondria make ATP.")
+    assert answer(1, "ATP", practice=True)["result"] == "right"
+    assert client.get("/api/study").json() == {"right": 1, "review": 1}
+
+    # The next round starts with the missed one, then the three never answered, then a new one.
+    model.script({"cards": [card(1), card(8)]})
+    again = client.post("/api/study/rounds", json={}).json()["cards"]
+    assert [c["question"] for c in again] == ["Q2?", "Q4?", "Q5?", "Q6?", "Q8?"]
+    assert [c["review"] for c in again] == [True, False, False, False, False]
+
+    url = f"/api/study/cards/{cards[0]['id']}/answer"
+    assert new_client().post(url, json={"answer": "x"}).status_code == 404
+    client.delete(f"/api/documents/{doc_id}")
+    assert client.get("/api/study").json() == {"right": 0, "review": 0}
+
+
+def test_the_stronger_model_takes_over_when_the_fast_one_reaches_its_limit(client, model):
+    upload(client)
+    response = httpx.Response(429, request=httpx.Request("POST", "http://x"))
+    limit = groq.RateLimitError("limit", response=response, body=None)
+    plan, grade, *rest = ANSWER
+    model.script(limit, plan, limit, grade, *rest)
+    body = {"question": "What?", "session_id": new_session(client)}
+    assert client.post("/api/query", json=body).json()["answer"] == "They make ATP [1]."

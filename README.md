@@ -15,6 +15,7 @@ flowchart TD
     P -->|needs documents| R[Search documents]
     P -->|asks for a summary| S[Read whole documents]
     P -->|needs current information| W[Search the web]
+    P -->|needs totals or rankings| T[Query every row of a table]
     P -->|small talk| C[Reply]
     R --> G{Relevant and enough?}
     G -->|yes| A[Write the answer with citations]
@@ -23,6 +24,7 @@ flowchart TD
     G -->|out of retries, web not allowed| A
     S --> A
     W --> A
+    T --> A
     A --> V{Supported by the sources?}
     V -->|no, first time| A
     V -->|yes| D([Done])
@@ -35,10 +37,22 @@ flowchart TD
 | **Search** | Combines meaning-based (vector) and exact-word (BM25) search with reciprocal rank fusion, and keeps one long document from hiding shorter ones |
 | **Grade** | Finds the passages that answer each part of the question, drops the rest, and notes which parts are still missing |
 | **Rewrite** | Searches again for the missing parts with different words, up to `MAX_REWRITES` times, and stops early once nothing new turns up |
+| **Query a table** | Writes a read-only SQL query over every row of a CSV, and fixes it if it fails |
+| **Calculate** | Does arithmetic on figures from the documents with a calculator instead of the model |
 | **Verify** | Looks for claims the sources do not state, rewrites the answer once without them, and shows a warning if it still fails |
 
 The interface shows each step as it happens, streams the answer, and links every citation to the
 passage it came from.
+
+### More than answers
+
+- **Introductions:** a new document gets a short summary and questions to ask, and each answer
+  suggests what to ask next.
+- **Research:** turn on **Research** for a big question. The agent splits it into parts, researches
+  each one, looks for gaps, fills them and writes a report. It uses up to about 12 model calls.
+- **Memory:** say "always answer in Hindi" or "I am a beginner" once and it applies to every chat.
+  Everything remembered is listed under **Memory**, where it can be deleted.
+- **Study:** a quiz on your documents that marks answers by meaning and brings back what you missed.
 
 **Guide:** the compass opens an interactive guide, with first steps that tick themselves off, example
 questions, and an animation of how the agent works. New users are pointed to it. If you change the
@@ -105,8 +119,12 @@ it to compare results before and after changing anything in `backend/rag`.
 backend/
   agent/graph.py      the workflow: steps, routing, citations
   agent/prompts.py    every prompt
+  agent/reader.py     introduces new documents
+  agent/quiz.py       study mode
+  agent/calculator.py exact arithmetic
   agent/llm.py        model setup and JSON decisions
   rag/loader.py       reads PDF, DOCX, TXT, MD, CSV and web pages
+  rag/tables.py       CSV files as tables, and safe SQL over them
   rag/store.py        vector store, separated by user
   rag/retriever.py    hybrid search
   api.py              HTTP API and streaming
@@ -119,9 +137,11 @@ All settings are listed in [`.env.example`](.env.example) and [`backend/config.p
 ## Privacy and security
 
 - Each user can only search, list and delete their own documents and chats.
-- Passages relevant to a question, and the recent conversation, are sent to Groq to write the
-  answer. Embeddings are computed on your machine.
-- Web search is off until you tick **Allow web search**. While it is on, questions may be sent to a
+- Passages relevant to a question, the recent conversation and your saved memories are sent to Groq
+  to write the answer. A sample of each new document is sent when it is added, to write its summary,
+  and study mode sends the passages it asks about. Embeddings are computed on your machine.
+- SQL written by the model runs on a temporary copy of the chosen tables, and can only read them.
+- Web search is off until you turn on **Web search**. While it is on, questions may be sent to a
   public search engine.
 - Voice input may send your speech to your browser maker's speech service, such as Google's for
   Chrome. The app itself never receives the audio, only the text.
@@ -133,7 +153,9 @@ All settings are listed in [`.env.example`](.env.example) and [`backend/config.p
 - Scanned PDFs have no text to read. Run OCR on them first.
 - Summaries of long documents use an even sample of sections, and the answer says so.
 - A typical question takes four model calls, two to each model. Groq accounts limited to 100 requests
-  a day per model can therefore answer about 50 questions a day.
+  a day per model can therefore answer about 50 questions a day. Adding a document and starting a
+  quiz take one call each, and so does marking an answer.
+- CSV files added before table queries existed need to be added again to be calculated over.
 - Storage is local (SQLite and Chroma), which suits one server process.
 - There is no limit on login attempts. Add one, and HTTPS, before putting this on the internet.
 

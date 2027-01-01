@@ -71,5 +71,12 @@ def get_chunks(user_id: str, doc_ids: list[str] | None = None) -> list[Document]
     return docs
 
 
+def sample(chunks: list[Document], limit: int) -> list[Document]:
+    """At most `limit` chunks, spread evenly from start to end."""
+    if len(chunks) <= limit:
+        return chunks
+    return [chunks[i * len(chunks) // limit] for i in range(limit)]
+
+
 def delete_chunks(doc_id: str, user_id: str) -> None:
     get_vector_store().delete(where=user_filter(user_id, [doc_id]))

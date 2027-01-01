@@ -1,12 +1,22 @@
-import { LogOut, PanelLeftClose, Plus, X } from "lucide-react";
+import { Brain, GraduationCap, LogOut, PanelLeftClose, Plus, X } from "lucide-react";
 import type { Session, User } from "./api";
 import { DeleteButton } from "./DeleteButton";
 import { Logo } from "./Logo";
+
+/** What fills the middle of the window. */
+export type View = "chat" | "study" | "memory";
+
+const PLACES = [
+  { view: "study", icon: GraduationCap, name: "Study" },
+  { view: "memory", icon: Brain, name: "Memory" },
+] as const;
 
 type Props = {
   user: User;
   sessions: Session[];
   current: string | null;
+  view: View;
+  onView: (view: View) => void;
   open: boolean;
   onSelect: (id: string | null) => void;
   onDelete: (id: string) => void;
@@ -30,7 +40,8 @@ export function groupByAge(sessions: Session[], now = new Date()): [string, Sess
 }
 
 export function Sidebar(props: Props) {
-  const { user, sessions, current } = props;
+  const { user, sessions, view } = props;
+  const current = view === "chat" ? props.current : null;
   return (
     <aside className={props.open ? "sidebar open" : "sidebar"}>
       <div className="sidebar-top">
@@ -50,6 +61,13 @@ export function Sidebar(props: Props) {
       <button className="new-chat" onClick={() => props.onSelect(null)}>
         <Plus size={17} /> New chat
       </button>
+      <div className="places">
+        {PLACES.map(({ view: place, icon: Icon, name }) => (
+          <button key={place} aria-current={view === place ? "page" : undefined} onClick={() => props.onView(place)}>
+            <Icon size={17} aria-hidden /> {name}
+          </button>
+        ))}
+      </div>
       <nav aria-label="Chats">
         {groupByAge(sessions).map(([name, items]) => (
           <section key={name}>

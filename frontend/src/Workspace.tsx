@@ -6,8 +6,10 @@ import {
 import { Chat } from "./Chat";
 import { Guide } from "./Guide";
 import { Library } from "./Library";
+import { Memory } from "./Memory";
 import { Panel, type Tab } from "./Panel";
-import { Sidebar } from "./Sidebar";
+import { Sidebar, type View } from "./Sidebar";
+import { Study } from "./Study";
 import { applyTheme, savedTheme } from "./theme";
 
 const COLLAPSED_KEY = "ask-my-notes-sidebar-hidden";
@@ -36,6 +38,8 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   const [scope, setScope] = useState<Set<string>>(new Set());
   const [health, setHealth] = useState<Health | null>(null);
   const [allowWeb, setAllowWeb] = useState(false);
+  const [deep, setDeep] = useState(false);
+  const [view, setView] = useState<View>("chat");
   const [error, setError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(localStorage.getItem(COLLAPSED_KEY) === "true");
@@ -97,6 +101,11 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
 
   function open(id: string | null) {
     setCurrent(id);
+    show("chat");
+  }
+
+  function show(next: View) {
+    setView(next);
     setError("");
     setMenuOpen(false);
   }
@@ -110,7 +119,19 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   function tryQuestion(question: string) {
     setDrafts((old) => ({ ...old, [current ?? "new"]: question }));
     if (window.innerWidth < WIDE) setPanelOpen(false); // it covers the question box
-    document.getElementById("question")?.focus();
+    setView("chat");
+    // The question box may only now be appearing.
+    setTimeout(() => document.getElementById("question")?.focus());
+  }
+
+  function askNow(question: string, doc?: string) {
+    if (pending[current ?? "new"] || !loaded) return tryQuestion(question);
+    if (window.innerWidth < WIDE) setPanelOpen(false);
+    setView("chat");
+    // Asking about a document that is not ticked would find nothing, so search them all again.
+    const within = doc && scope.size && !scope.has(doc) ? new Set<string>() : scope;
+    setScope(within);
+    send(question, within);
   }
 
   function collapse(hide: boolean) {
@@ -124,7 +145,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
     setTheme(next);
   }
 
-  async function send(question: string) {
+  async function send(question: string, within = scope) {
     setError("");
     let id = current;
     const controller = new AbortController();
@@ -149,8 +170,9 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
     try {
       let finished = false;
       const query = {
-        question, session_id: key, doc_ids: scope.size ? [...scope] : null, allow_web: allowWeb,
+        question, session_id: key, doc_ids: within.size ? [...within] : null, allow_web: allowWeb, deep,
       };
+      setDeep(false); // it uses many model calls, so it is chosen for one question at a time
       for await (const event of ask(query, controller.signal)) {
         if (event.type === "step") {
           const { node, title, detail } = event;
@@ -160,14 +182,14 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
         else if (event.type === "error") throw new Error(event.message);
         else {
           finished = true;
-          const { answer, sources, steps, grounded } = event;
+          const { answer, sources, steps, grounded, followups } = event;
           clearPending(); // in the same render as the saved answer, so nothing shows twice
           setMessages((old) => ({
             ...old,
             [key]: [
               ...(old[key] ?? []),
-              { role: "user", content: question, sources: [], steps: [], grounded: null },
-              { role: "assistant", content: answer, sources, steps, grounded },
+              { role: "user", content: question, sources: [], steps: [], grounded: null, followups: [] },
+              { role: "assistant", content: answer, sources, steps, grounded, followups },
             ],
           }));
         }
@@ -176,6 +198,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
     } catch (e) {
       // The server only saves finished answers, so give the question back to edit or resend.
       setDrafts((old) => ({ ...old, [key]: question }));
+      setDeep(deep);
       if (!controller.signal.aborted) fail(e);
     } finally {
       controllers.current.delete(controller);
@@ -195,8 +218,10 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
     }
   }
 
+  // One question from each document first, then their second ones.
+  const starters = [0, 1, 2].flatMap((n) => docs.flatMap((d) => d.questions[n] ?? [])).slice(0, 3);
   const key = current ?? "new";
-  const title = sessions.find((s) => s.session_id === current)?.title ?? "New chat";
+  const title = view !== "chat" ? { study: "Study", memory: "Memory" }[view] : sessions.find((s) => s.session_id === current)?.title ?? "New chat";
   return (
     <div className={collapsed ? "workspace collapsed" : "workspace"}>
       {menuOpen && <div className="backdrop" onClick={() => setMenuOpen(false)} />}
@@ -204,6 +229,8 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
         user={user}
         sessions={sessions}
         current={current}
+        view={view}
+        onView={show}
         open={menuOpen}
         onSelect={open}
         onDelete={removeSession}
@@ -262,25 +289,31 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
             <PanelRight size={18} />
           </button>
         </header>
-        <Chat
+        {view !== "chat" && error && <p className="alert page-alert" role="alert">{error}</p>}
+        {view === "study" && <Study docs={docs} openDocuments={() => openPanel("documents")} />}
+        {view === "memory" && <Memory onTry={tryQuestion} onError={fail} />}
+        {view === "chat" && <Chat
           key={key}
           messages={current ? messages[current] : []}
           pending={pending[key]}
           draft={drafts[key] ?? ""}
           setDraft={(text) => setDrafts((old) => ({ ...old, [key]: text }))}
-          send={send}
+          send={askNow}
           error={error}
           notice={health && !health.llm_configured
             ? "The server has no GROQ_API_KEY, so it can't answer yet. See the README."
             : ""}
           hasDocs={docs.length > 0}
+          starters={starters}
           scopeCount={scope.size}
           webAvailable={health?.web_search ?? false}
           allowWeb={allowWeb}
           setAllowWeb={setAllowWeb}
+          deep={deep}
+          setDeep={setDeep}
           openDocuments={() => openPanel("documents")}
           onSourceOpened={markSourceOpened}
-        />
+        />}
       </div>
       {panelOpen && <div className="backdrop panel-backdrop" onClick={() => setPanelOpen(false)} />}
       <Panel
@@ -302,7 +335,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
           />
         }
       >
-        <Library docs={docs} scope={scope} setScope={setScope} refresh={refreshDocs} onError={fail} />
+        <Library docs={docs} scope={scope} setScope={setScope} refresh={refreshDocs} onAsk={askNow} onError={fail} />
       </Panel>
     </div>
   );

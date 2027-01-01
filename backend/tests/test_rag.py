@@ -1,10 +1,11 @@
+import sqlite3
 import uuid
 
 import docx
 import pytest
 from langchain_core.documents import Document
 
-from rag import loader
+from rag import loader, tables
 from rag.chunker import split_documents
 from rag.loader import check_public_url, load_document, load_from_url
 from rag.retriever import fuse, hybrid_search
@@ -169,3 +170,45 @@ def test_text_before_the_only_main_heading_is_dropped_if_most_of_the_page_follow
 
     _, text = loader._extract_text(f"<p>{'Important opening. ' * 20}</p><h1>Notes</h1><p>Short.</p>".encode())
     assert "Important opening." in text and "Short." in text
+
+
+SALES = """Region,Amount,Code,Note
+North,"$1,200.50",007,
+South,300,008,late
+north,99.5,009,
+"""
+
+
+def test_csv_columns_get_their_types():
+    columns, rows = tables.read_csv(SALES)
+    assert columns == ["Region", "Amount", "Code", "Note"]
+    assert rows[0] == ["North", 1200.5, "007", None]
+    assert tables.read_csv('a,A,"b""c",\n1,2,3,4')[0] == ["a", "A 2", "bc", "column 4"]
+    assert tables.read_csv("only one column\nx") is None
+
+
+@pytest.mark.parametrize("text, number", [
+    ("45%", 45), ("-3.5", -3.5), ("1,20,000", 120000), ("1,5", None), ("2024-01-02", None),
+    ("", None), ("$", None), ("₹ 500", 500),
+])
+def test_numbers_are_recognized(text, number):
+    assert tables._number(text) == number
+
+
+def test_sql_reads_every_row_and_nothing_else():
+    table = tables.Table("sales.csv", *tables.read_csv(SALES))
+    sql = 'SELECT LOWER("Region") AS r, SUM("Amount") AS total FROM t1 GROUP BY r ORDER BY total DESC'
+    assert tables.run_sql([table], sql) == (["r", "total"], [("north", 1300.0), ("south", 300.0)], False)
+    for bad in (
+        "DROP TABLE t1", "DELETE FROM t1", "ATTACH 'x.db' AS x", "PRAGMA table_info(t1)", "",
+        "SELECT 1; SELECT 2", "SELECT zeroblob(900000000)",
+    ):
+        with pytest.raises((sqlite3.Error, sqlite3.Warning)):
+            tables.run_sql([table], bad)
+
+
+def test_endless_sql_is_stopped(monkeypatch):
+    monkeypatch.setattr(tables, "MAX_SECONDS", 0.2)
+    table = tables.Table("n.csv", ["n", "m"], [[i, i] for i in range(2000)])
+    with pytest.raises(sqlite3.OperationalError):
+        tables.run_sql([table], "SELECT COUNT(*) FROM t1 a, t1 b, t1 c, t1 d")

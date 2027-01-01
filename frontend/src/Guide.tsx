@@ -1,6 +1,6 @@
 import {
-  Check, Compass, FileUp, Files, Globe, MessageCircleQuestion, Mic, PanelLeftClose, PenLine, Quote,
-  RotateCcw, Scale, Search, ShieldCheck, Shuffle, Volume2, type LucideIcon,
+  Brain, Check, Compass, FileUp, Files, Globe, GraduationCap, ListTree, MessageCircleQuestion, Mic, PanelLeftClose, PenLine, Quote,
+  RotateCcw, Scale, Search, ShieldCheck, Shuffle, Telescope, Volume2, type LucideIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -89,6 +89,9 @@ export function Guide({ done, firstDocument, onAdd, onTry }: Props) {
 const KEYS: { icon: LucideIcon; name: string; text: string }[] = [
   { icon: Files, name: "All documents", text: "Tick files in the list to search only those." },
   { icon: Globe, name: "Web search", text: "Turn on to also look online when your documents don't have the answer." },
+  { icon: Telescope, name: "Research", text: "Turn on for a big question. It researches each part and writes a report." },
+  { icon: GraduationCap, name: "Study", text: "Get quizzed on your documents. What you miss comes back later." },
+  { icon: Brain, name: "Memory", text: 'See and delete what it remembers, such as "always answer in Hindi".' },
   { icon: Mic, name: "Microphone", text: "Speak your question instead of typing." },
   { icon: Volume2, name: "Listen", text: "Hear an answer read aloud." },
   { icon: PanelLeftClose, name: "Hide sidebar", text: "Give the chat more room." },
@@ -101,7 +104,7 @@ const WRITE: Stop = { icon: PenLine, title: "Write", text: "Answers from those p
 /** The same paths the real agent takes, in backend/agent/graph.py. */
 const SCENES: { tab: string; question: string; stops: Stop[]; end: string }[] = [
   {
-    tab: "Easy find",
+    tab: "Easy",
     question: "When did the war end?",
     stops: [
       PLAN,
@@ -113,7 +116,7 @@ const SCENES: { tab: string; question: string; stops: Stop[]; end: string }[] = 
     end: "You get the answer with numbered sources.",
   },
   {
-    tab: "Tricky one",
+    tab: "Tricky",
     question: "Why did prices rise, and who was hurt most?",
     stops: [
       PLAN,
@@ -136,6 +139,19 @@ const SCENES: { tab: string; question: string; stops: Stop[]; end: string }[] = 
       { icon: Shuffle, title: "Try other words", text: "Looks again, to be sure.", detour: true },
     ],
     end: "It says it couldn't find it, instead of guessing.",
+  },
+  {
+    tab: "Research",
+    question: "Compare these two reports",
+    stops: [
+      { icon: ListTree, title: "Split it up", text: "Turns your request into smaller questions." },
+      { icon: Search, title: "Investigate", text: "Searches and judges, one question at a time." },
+      { icon: Scale, title: "Review", text: "Asks itself what is still missing." },
+      { icon: Shuffle, title: "Fill the gaps", text: "Goes back to research what it missed.", detour: true },
+      { icon: PenLine, title: "Write", text: "Turns what it found into a report." },
+      { icon: ShieldCheck, title: "Check", text: "Compares every claim with your documents." },
+    ],
+    end: "You get a report with numbered sources.",
   },
 ];
 

@@ -28,7 +28,7 @@ function mockApi(routes: Record<string, () => Response>) {
     "GET /auth/me": () => Response.json({ id: 1, username: "sam", email: "s@x.io" }),
     "GET /health": () => Response.json({ llm_configured: true, web_search: true }),
     "GET /sessions": () => Response.json([]),
-    "GET /documents": () => Response.json([{ doc_id: "d1", name: "bio.pdf", kind: "file", chunks: 3 }]),
+    "GET /documents": () => Response.json([{ doc_id: "d1", name: "bio.pdf", kind: "file", chunks: 3, summary: null, questions: [] }]),
     "POST /sessions/create": () => Response.json({ session_id: "s1", title: "New Chat" }),
     "GET /sessions/s1/messages": () => Response.json([]),
   };
@@ -67,7 +67,7 @@ test("only real citations become buttons, and images are never loaded", async ()
       onSourceOpened={onSourceOpened}
       message={{
         role: "assistant", content: "ATP [1][9] and `a[1]` ![x](http://evil.test/a.png)",
-        sources: [source], steps: [], grounded: "yes",
+        sources: [source], steps: [], grounded: "yes", followups: [],
       }}
     />,
   );
@@ -102,7 +102,7 @@ test("chats are grouped by local day", () => {
 
 test("an unsupported answer shows a warning", () => {
   render(
-    <Answer onSourceOpened={() => {}} message={{ role: "assistant", content: "Hm", sources: [], steps: [], grounded: "no" }} />,
+    <Answer onSourceOpened={() => {}} message={{ role: "assistant", content: "Hm", sources: [], steps: [], grounded: "no", followups: [] }} />,
   );
   expect(screen.getByText(/may not be supported/)).toBeTruthy();
 });
@@ -116,7 +116,7 @@ test("asks a question in a new chat and shows the corrected answer with its step
         { type: "token", text: "wrong draft" },
         { type: "reset" },
         { type: "token", text: "Mito" },
-        { type: "final", answer: "Mitochondria [1].", sources: [source], steps: [step], grounded: "yes" },
+        { type: "final", answer: "Mitochondria [1].", sources: [source], steps: [step], grounded: "yes", followups: ["What uses ATP?"] },
       ]), 7)),
   });
   render(<App />);
@@ -130,7 +130,7 @@ test("asks a question in a new chat and shows the corrected answer with its step
   expect(screen.queryByText(/wrong draft/)).toBeNull();
   const call = mock.mock.calls.find(([url]) => url === "/api/query/stream")!;
   expect(JSON.parse(call[1]!.body as string)).toEqual({
-    question: "What makes ATP?", session_id: "s1", doc_ids: ["d1"], allow_web: false,
+    question: "What makes ATP?", session_id: "s1", doc_ids: ["d1"], allow_web: false, deep: false,
   });
 });
 
@@ -241,7 +241,7 @@ test("a new user is pointed to the guide once, and its examples fill the questio
   await userEvent.click(screen.getByRole("button", { name: 'Summarize "bio.pdf" in 5 bullet points' }));
   const box = screen.getByLabelText("Your question") as HTMLTextAreaElement;
   expect(box.value).toBe('Summarize "bio.pdf" in 5 bullet points');
-  expect(document.activeElement).toBe(box);
+  await waitFor(() => expect(document.activeElement).toBe(box));
 
   first.unmount();
   render(<App />);
@@ -255,4 +255,95 @@ test("someone who already has chats is not treated as new", async () => {
   render(<App />);
   await screen.findByText("Old chat");
   expect(screen.queryByText("New here?")).toBeNull();
+});
+
+test("a new document introduces itself, and its questions can be asked", async () => {
+  let doc = { doc_id: "d1", name: "bio.pdf", kind: "file", chunks: 3, summary: null as string | null, questions: [] as string[] };
+  const mock = mockApi({
+    "GET /documents": () => Response.json([doc]),
+    "POST /ingest": () => Response.json({ doc_id: "d1" }),
+    "POST /documents/d1/overview": () => {
+      doc = { ...doc, summary: "How cells get energy.", questions: ["What makes ATP?"] };
+      return Response.json({});
+    },
+    "POST /query/stream": () => new Response(streamOf(sse([
+      { type: "final", answer: "Mitochondria.", sources: [], steps: [], grounded: "yes", followups: ["What uses ATP?"] },
+    ]), 50)),
+  });
+  render(<App />);
+  await userEvent.upload(await screen.findByLabelText("Choose files to upload"), new File(["x"], "bio.pdf"));
+  await screen.findByText("How cells get energy.");
+  // Offered in the panel and on the empty chat.
+  const offers = screen.getAllByRole("button", { name: "What makes ATP?" });
+  expect(offers).toHaveLength(2);
+  await userEvent.click(offers[1]);
+
+  await userEvent.click(await screen.findByRole("button", { name: "What uses ATP?" }));
+  await waitFor(() => {
+    const asked = mock.mock.calls.filter(([url]) => url === "/api/query/stream");
+    expect(asked.map(([, init]) => JSON.parse(init!.body as string).question))
+      .toEqual(["What makes ATP?", "What uses ATP?"]);
+  });
+});
+
+test("research is used for one question, then turns itself off", async () => {
+  const mock = mockApi({
+    "POST /query/stream": () => new Response(streamOf(sse([
+      { type: "final", answer: "Report.", sources: [], steps: [], grounded: "yes", followups: [] },
+    ]), 50)),
+  });
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "Research" }));
+  await userEvent.type(screen.getByLabelText("Your question"), "Compare them{Enter}");
+  await screen.findByText("Report.");
+  const sent = mock.mock.calls.find(([url]) => url === "/api/query/stream")![1]!;
+  expect(JSON.parse(sent.body as string).deep).toBe(true);
+  expect(screen.getByRole("button", { name: "Research" }).getAttribute("aria-pressed")).toBe("false");
+});
+
+test("memories can be read and deleted, and an example starts a chat", async () => {
+  const mock = mockApi({
+    "GET /memories": () => Response.json([{ id: 7, text: "Prefers short answers" }]),
+    "DELETE /memories/7": () => Response.json({}),
+  });
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "Memory" }));
+  await screen.findByText("Prefers short answers");
+  const remove = () => screen.getByRole("button", { name: /Prefers short answers/ });
+  await userEvent.click(remove());
+  await userEvent.click(remove()); // the first click only asks to confirm
+  await waitFor(() => expect(screen.queryByText("Prefers short answers")).toBeNull());
+  expect(mock.mock.calls.some(([url, init]) => url === "/api/memories/7" && init?.method === "DELETE")).toBe(true);
+
+  await userEvent.click(screen.getByRole("button", { name: "Always answer me in Hindi" }));
+  expect((screen.getByLabelText("Your question") as HTMLTextAreaElement).value).toBe("Always answer me in Hindi");
+});
+
+test("a quiz marks answers and asks a missed question again", async () => {
+  const mock = mockApi({
+    "GET /study": () => Response.json({ right: 0, review: 0 }),
+    "POST /study/rounds": () => Response.json({ cards: [
+      { id: 1, question: "What makes ATP?", source: "bio.pdf", review: false },
+      { id: 2, question: "What builds proteins?", source: "bio.pdf", review: false },
+    ] }),
+    "POST /study/cards/1/answer": () => Response.json({ result: "wrong", feedback: "", answer: "Mitochondria", passage: "Mitochondria make ATP.", page: 4 }),
+    "POST /study/cards/2/answer": () => Response.json({ result: "right", feedback: "Well done.", answer: "Ribosomes", passage: "…", page: null }),
+  });
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "Study" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Start the quiz" }));
+  await screen.findByRole("heading", { name: "What makes ATP?" });
+  await userEvent.click(screen.getByRole("button", { name: "I don't know" }));
+  expect((await screen.findByRole("status")).textContent).toContain("Answer: Mitochondria");
+
+  await userEvent.click(screen.getByRole("button", { name: "Next question" }));
+  await userEvent.type(screen.getByLabelText("Your answer"), "ribosomes{Enter}");
+  await screen.findByText("Well done.");
+  await userEvent.click(screen.getByRole("button", { name: "Next question" }));
+  await screen.findByRole("heading", { name: "What makes ATP?" });
+  await userEvent.click(screen.getByRole("button", { name: "I don't know" }));
+  await userEvent.click(await screen.findByRole("button", { name: "See how I did" }));
+  await screen.findByText("1 of 2 right the first time");
+  const sent = mock.mock.calls.filter(([url]) => url.startsWith("/api/study/cards")).map(([, init]) => JSON.parse(init!.body as string));
+  expect(sent.map((s) => s.practice)).toEqual([false, false, true]);
 });

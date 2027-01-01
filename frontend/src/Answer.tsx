@@ -1,4 +1,4 @@
-import { Check, ChevronRight, Copy, LoaderCircle, Square, TriangleAlert, Volume2 } from "lucide-react";
+import { Check, ChevronRight, Copy, CornerDownRight, LoaderCircle, Square, TriangleAlert, Volume2 } from "lucide-react";
 import { memo, useCallback, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -113,8 +113,15 @@ export function LiveAnswer({ steps, text }: { steps: Step[]; text: string }) {
   );
 }
 
-export function Answer({ message, onSourceOpened }: { message: Message; onSourceOpened: () => void }) {
-  const { content, sources, steps, grounded } = message;
+type AnswerProps = {
+  message: Message;
+  onSourceOpened: () => void;
+  /** Given for the latest answer only, which then offers what to ask next. */
+  onAsk?: (question: string) => void;
+};
+
+export function Answer({ message, onSourceOpened, onAsk }: AnswerProps) {
+  const { content, sources, steps, grounded, followups } = message;
   const body = useRef<HTMLDivElement>(null);
   const voice = useReadAloud();
   const [opened, setOpened] = useState<Opened | null>(null);
@@ -157,6 +164,15 @@ export function Answer({ message, onSourceOpened }: { message: Message; onSource
             </button>
           )}
         </div>
+        {onAsk && followups.length > 0 && (
+          <ul className="followups" aria-label="Ask next">
+            {followups.map((q) => (
+              <li key={q}>
+                <button onClick={() => onAsk(q)}><CornerDownRight size={15} aria-hidden /> {q}</button>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </article>
   );

@@ -14,9 +14,19 @@ export type Message = {
   sources: Source[];
   steps: Step[];
   grounded: Grounded;
+  followups: string[];
 };
 export type Session = { session_id: string; title: string; created_at: string };
-export type Doc = { doc_id: string; name: string; kind: "file" | "url"; chunks: number };
+export type Doc = { doc_id: string; name: string; kind: "file" | "url"; chunks: number; summary: string | null; questions: string[] };
+export type Card = { id: number; question: string; source: string; review: boolean };
+export type Marked = {
+  result: "right" | "partly" | "wrong";
+  feedback: string;
+  answer: string;
+  passage: string;
+  page: number | null;
+};
+export type Memory = { id: number; text: string };
 export type User = { id: number; username: string; email: string };
 export type Health = { llm_configured: boolean; web_search: boolean };
 
@@ -24,7 +34,7 @@ export type AgentEvent =
   | ({ type: "step" } & Step)
   | { type: "token"; text: string }
   | { type: "reset" }
-  | { type: "final"; answer: string; sources: Source[]; steps: Step[]; grounded: Grounded }
+  | { type: "final"; answer: string; sources: Source[]; steps: Step[]; grounded: Grounded; followups: string[] }
   | { type: "error"; message: string };
 
 export class ApiError extends Error {
@@ -81,11 +91,18 @@ export const api = {
   messages: (id: string) => json<Message[]>(`/sessions/${id}/messages`),
   documents: () => json<Doc[]>("/documents"),
   deleteDocument: (id: string) => json(`/documents/${id}`, { method: "DELETE" }),
-  addUrl: (url: string) => post<{ message: string }>("/ingest/url", { url }),
+  studyProgress: () => json<{ right: number; review: number }>("/study"),
+  startRound: (doc_ids: string[] | null) => post<{ cards: Card[] }>("/study/rounds", { doc_ids }),
+  markAnswer: (id: number, answer: string, practice: boolean) =>
+    post<Marked>(`/study/cards/${id}/answer`, { answer, practice }),
+  memories: () => json<Memory[]>("/memories"),
+  deleteMemory: (id: number) => json(`/memories/${id}`, { method: "DELETE" }),
+  overview: (id: string) => post(`/documents/${id}/overview`),
+  addUrl: (url: string) => post<{ doc_id: string }>("/ingest/url", { url }),
   upload: (file: File) => {
     const body = new FormData();
     body.append("file", file);
-    return json<{ message: string }>("/ingest", { method: "POST", body });
+    return json<{ doc_id: string }>("/ingest", { method: "POST", body });
   },
 };
 
@@ -111,7 +128,7 @@ export async function* readEvents(body: ReadableStream<Uint8Array>): AsyncGenera
 }
 
 export async function* ask(
-  query: { question: string; session_id: string; doc_ids: string[] | null; allow_web: boolean },
+  query: { question: string; session_id: string; doc_ids: string[] | null; allow_web: boolean; deep: boolean },
   signal: AbortSignal,
 ): AsyncGenerator<AgentEvent> {
   const response = await request("/query/stream", {

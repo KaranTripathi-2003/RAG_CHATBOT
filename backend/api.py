@@ -18,7 +18,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import config
+from agent import quiz
 from agent.graph import run_agent
+from agent.reader import write_overview
 from auth import (
     MAX_PASSWORD_BYTES,
     create_access_token,
@@ -26,10 +28,22 @@ from auth import (
     hash_password,
     verify_password,
 )
-from database import ChatMessage, ChatSession, Document, SessionLocal, User, get_db
+from database import (
+    ChatMessage,
+    ChatSession,
+    Document,
+    DocumentTable,
+    Memory,
+    SessionLocal,
+    StudyCard,
+    User,
+    get_db,
+    utcnow,
+)
 from rag.chunker import split_documents
-from rag.loader import LOADERS, load_document, load_from_url
-from rag.store import delete_chunks, get_vector_store, store_chunks
+from rag.loader import LOADERS, load_document, load_from_url, read_text
+from rag.store import delete_chunks, get_chunks, get_vector_store, source_name, store_chunks
+from rag.tables import read_csv
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +100,7 @@ class QueryRequest(BaseModel):
     session_id: str
     doc_ids: list[str] | None = None  # limit the search to these documents
     allow_web: bool = False  # let the agent send the question to a web search engine
+    deep: bool = False  # research in several steps and write a report
 
 
 class QueryResponse(BaseModel):
@@ -94,6 +109,7 @@ class QueryResponse(BaseModel):
     sources: list[dict]
     steps: list[dict]
     grounded: str
+    followups: list[str]
 
 
 class IngestResponse(BaseModel):
@@ -101,6 +117,15 @@ class IngestResponse(BaseModel):
     name: str
     chunks: int
     message: str
+
+
+class RoundRequest(BaseModel):
+    doc_ids: list[str] | None = None  # None quizzes on everything
+
+
+class StudyAnswer(BaseModel):
+    answer: str = Field(default="", max_length=2000)  # empty means "I don't know"
+    practice: bool = False  # a second try in the same round, which does not change the result
 
 
 class URLIngestRequest(BaseModel):
@@ -148,10 +173,13 @@ def get_me(user_id: str = Depends(get_current_user), db: Session = Depends(get_d
 # ── Documents ────────────────────────────────────────────────────────────────
 
 
-def index_document(load, kind: str, user_id: str, db: Session) -> IngestResponse:
+def index_document(
+    load, kind: str, user_id: str, db: Session, load_table=lambda: None
+) -> IngestResponse:
     """Load, chunk and store one document, turning bad input into a clear 400."""
     try:
         pages = load()
+        table = load_table()
     except (ValueError, requests.RequestException) as error:
         raise HTTPException(400, str(error))
     except Exception:  # parsers raise many different errors on damaged files
@@ -163,6 +191,9 @@ def index_document(load, kind: str, user_id: str, db: Session) -> IngestResponse
     name = pages[0].metadata["source"]
     store_chunks(chunks, doc_id, user_id)
     db.add(Document(doc_id=doc_id, user_id=int(user_id), name=name, kind=kind, chunks=len(chunks)))
+    if table:
+        columns, rows = table
+        db.add(DocumentTable(doc_id=doc_id, columns=columns, rows=rows))
     db.commit()
     return IngestResponse(doc_id=doc_id, name=name, chunks=len(chunks), message=f"Indexed {name}")
 
@@ -185,7 +216,10 @@ def ingest(
     try:
         with open(path, "wb") as f:
             f.write(file.file.read())
-        return index_document(lambda: load_document(path, name), "file", user_id, db)
+        return index_document(
+            lambda: load_document(path, name), "file", user_id, db,
+            lambda: read_csv(read_text(path)) if ext == ".csv" else None,
+        )
     finally:
         if os.path.exists(path):
             os.remove(path)
@@ -210,21 +244,50 @@ def list_documents(user_id: str = Depends(get_current_user), db: Session = Depen
         {
             "doc_id": d.doc_id, "name": d.name, "kind": d.kind,
             "chunks": d.chunks, "created_at": d.created_at,
+            "summary": d.summary, "questions": d.questions or [],
         }
         for d in docs
     ]
+
+
+def get_document(doc_id: str, user_id: str, db: Session) -> Document:
+    doc = db.query(Document).filter(
+        Document.doc_id == doc_id, Document.user_id == int(user_id)
+    ).first()
+    if not doc:
+        raise HTTPException(404, "Document not found")
+    return doc
+
+
+@router.post("/documents/{doc_id}/overview")
+def document_overview(
+    doc_id: str, user_id: str = Depends(get_current_user), db: Session = Depends(get_db)
+):
+    """A short summary and questions to ask. Written once, then read from the database."""
+    doc = get_document(doc_id, user_id, db)
+    if not doc.summary:
+        check_model()
+        db.rollback()  # do not hold a read transaction open while the model works
+        try:
+            overview = write_overview(get_chunks(user_id, [doc_id]))
+        except Exception as error:
+            raise HTTPException(*describe_error(error))
+        if not overview:
+            raise HTTPException(502, "The overview could not be written. Try again.")
+        doc = get_document(doc_id, user_id, db)  # it may have been deleted meanwhile
+        doc.summary, doc.questions = overview.summary, overview.questions
+        db.commit()
+    return {"summary": doc.summary, "questions": doc.questions or []}
 
 
 @router.delete("/documents/{doc_id}")
 def delete_document(
     doc_id: str, user_id: str = Depends(get_current_user), db: Session = Depends(get_db)
 ):
-    doc = db.query(Document).filter(
-        Document.doc_id == doc_id, Document.user_id == int(user_id)
-    ).first()
-    if not doc:
-        raise HTTPException(404, "Document not found")
+    doc = get_document(doc_id, user_id, db)
     delete_chunks(doc_id, user_id)
+    db.query(DocumentTable).filter(DocumentTable.doc_id == doc_id).delete()
+    db.query(StudyCard).filter(StudyCard.doc_id == doc_id).delete()
     db.delete(doc)
     db.commit()
     return {"message": "Document deleted"}
@@ -269,7 +332,8 @@ def get_session_messages(
     return [
         {
             "role": m.role, "content": m.content, "sources": m.sources or [],
-            "steps": m.steps or [], "grounded": m.grounded, "timestamp": m.timestamp,
+            "steps": m.steps or [], "grounded": m.grounded, "followups": m.followups or [],
+            "timestamp": m.timestamp,
         }
         for m in get_session(session_id, user_id, db).messages
     ]
@@ -284,7 +348,140 @@ def delete_session(
     return {"message": "Session deleted"}
 
 
+# ── Memory ───────────────────────────────────────────────────────────────────
+
+
+def get_memories(user_id: str, db: Session) -> list[dict]:
+    """Oldest first."""
+    memories = db.query(Memory).filter(Memory.user_id == int(user_id)).order_by(Memory.id)
+    return [{"id": m.id, "text": m.text} for m in memories]
+
+
+@router.get("/memories")
+def list_memories(user_id: str = Depends(get_current_user), db: Session = Depends(get_db)):
+    return get_memories(user_id, db)[::-1]
+
+
+@router.delete("/memories/{memory_id}")
+def delete_memory(
+    memory_id: int, user_id: str = Depends(get_current_user), db: Session = Depends(get_db)
+):
+    mine = db.query(Memory).filter(Memory.user_id == int(user_id), Memory.id == memory_id)
+    if not mine.delete():
+        raise HTTPException(404, "Memory not found")
+    db.commit()
+    return {"message": "Memory deleted"}
+
+
+# ── Study mode ───────────────────────────────────────────────────────────────
+
+
+@router.get("/study")
+def study_progress(user_id: str = Depends(get_current_user), db: Session = Depends(get_db)):
+    cards = db.query(StudyCard).filter(StudyCard.user_id == int(user_id))
+    return {
+        "right": cards.filter(StudyCard.result == "right").count(),
+        "review": cards.filter(StudyCard.result.in_(["partly", "wrong"])).count(),
+    }
+
+
+@router.post("/study/rounds")
+def start_round(
+    request: RoundRequest, user_id: str = Depends(get_current_user), db: Session = Depends(get_db)
+):
+    """A round of questions: some the user missed before, then new ones."""
+    def find_cards():
+        cards = db.query(StudyCard).filter(StudyCard.user_id == int(user_id))
+        return cards.filter(StudyCard.doc_id.in_(request.doc_ids)) if request.doc_ids else cards
+
+    def describe(card: StudyCard) -> dict:
+        return {
+            "id": card.id, "question": card.question, "source": card.source,
+            "review": card.result is not None,
+        }
+
+    size = config.STUDY_ROUND
+    missed = find_cards().filter(StudyCard.result.in_(["partly", "wrong"]))
+    # Missed ones fill at most half the round, longest ago first, so there is always something new.
+    chosen = missed.order_by(StudyCard.answered_at).limit(size // 2 + 1).all()
+    # Questions written for a round that was never finished are still new to the user.
+    unused = find_cards().filter(StudyCard.result.is_(None)).order_by(StudyCard.id)
+    chosen += unused.limit(size - len(chosen)).all()
+    round_ = [describe(c) for c in chosen]
+    if len(round_) == size:
+        return {"cards": round_}
+
+    seen = find_cards().order_by(StudyCard.id.desc()).all()
+    used, asked = {c.chunk_id for c in seen}, [c.question for c in seen[:30]]
+    db.rollback()  # do not hold a read transaction open while the model works
+    chunks = get_chunks(user_id, request.doc_ids)
+    if not chunks:
+        raise HTTPException(400, "Add a document first.")
+    check_model()
+    try:
+        written = quiz.write_cards(chunks, used, asked, size - len(round_))
+    except Exception as error:
+        raise HTTPException(*describe_error(error))
+    new = [
+        StudyCard(
+            user_id=int(user_id), doc_id=chunk.metadata["doc_id"], chunk_id=chunk.id,
+            question=card.question, answer=card.answer, source=source_name(chunk),
+            page=chunk.metadata.get("page"), passage=chunk.page_content,
+        )
+        for card, chunk in written
+    ]
+    db.add_all(new)
+    db.commit()
+    round_ += [describe(c) for c in new]
+    if not round_:
+        raise HTTPException(502, "No questions could be written from this. Try another document.")
+    return {"cards": round_}
+
+
+@router.post("/study/cards/{card_id}/answer")
+def mark_answer(
+    card_id: int, request: StudyAnswer,
+    user_id: str = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    def find_card() -> StudyCard:
+        card = db.get(StudyCard, card_id)
+        if not card or card.user_id != int(user_id):
+            raise HTTPException(404, "Question not found")
+        return card
+
+    card = find_card()
+    marked = quiz.Mark(result="wrong", feedback="")
+    if reply := request.answer.strip():
+        check_model()
+        args = (card.question, card.answer, card.passage, reply, get_memories(user_id, db))
+        db.rollback()  # do not hold a read transaction open while the model works
+        try:
+            marked = quiz.mark(*args)
+        except Exception as error:
+            raise HTTPException(*describe_error(error))
+        if not marked:
+            raise HTTPException(502, "The answer could not be marked. Try again.")
+        card = find_card()  # its document may have been deleted meanwhile
+    if not request.practice:
+        card.result, card.answered_at = marked.result, utcnow()
+        db.commit()
+    return {
+        "result": marked.result, "feedback": marked.feedback, "answer": card.answer,
+        "passage": card.passage, "page": card.page,
+    }
+
+
 # ── Questions ────────────────────────────────────────────────────────────────
+
+
+def update_memories(user_id: str, remember: list[str], forget: list[int], db: Session) -> None:
+    mine = db.query(Memory).filter(Memory.user_id == int(user_id))
+    mine.filter(Memory.id.in_(forget)).delete()
+    db.add_all(Memory(user_id=int(user_id), text=text) for text in remember)
+    db.flush()
+    # Every memory goes into every prompt, so let the oldest go once there are many.
+    for old in mine.order_by(Memory.id.desc()).offset(config.MAX_MEMORIES):
+        db.delete(old)
 
 
 def answer_events(request: QueryRequest, user_id: str) -> Iterator[dict]:
@@ -302,10 +499,19 @@ def answer_events(request: QueryRequest, user_id: str) -> Iterator[dict]:
         if request.doc_ids:
             docs = docs.filter(Document.doc_id.in_(request.doc_ids))
         library = [{"doc_id": d.doc_id, "name": d.name} for d in docs]
+        ids = [d["doc_id"] for d in library]
+        columns = dict(
+            db.query(DocumentTable.doc_id, DocumentTable.columns)
+            .filter(DocumentTable.doc_id.in_(ids)).tuples()
+        )
+        for d in library:
+            d["columns"] = columns.get(d["doc_id"])
+        memories = get_memories(user_id, db)
         db.rollback()  # do not hold a read transaction open while the model works
 
         for event in run_agent(
-            request.question, user_id, library, history, request.doc_ids, request.allow_web
+            request.question, user_id, library, history, request.doc_ids, request.allow_web,
+            request.deep, memories,
         ):
             if event["type"] == "final":
                 session = get_session(request.session_id, user_id, db)
@@ -317,8 +523,10 @@ def answer_events(request: QueryRequest, user_id: str) -> Iterator[dict]:
                     ChatMessage(
                         role="assistant", content=event["answer"], sources=event["sources"],
                         steps=event["steps"], grounded=event["grounded"],
+                        followups=event["followups"],
                     ),
                 ]
+                update_memories(user_id, event.pop("remember"), event.pop("forget"), db)
                 db.commit()
             yield event
 
@@ -335,13 +543,17 @@ def describe_error(error: Exception) -> tuple[int, str]:
         return 429, f"The Groq rate limit was reached. Try again in {(wait and wait[1]) or '1m'}."
     if isinstance(error, groq.APIError):
         return 502, "The language model is unavailable right now. Try again shortly."
-    return 500, "Something went wrong while answering."
+    return 500, "Something went wrong. Try again."
+
+
+def check_model() -> None:
+    if not config.GROQ_API_KEY:
+        raise HTTPException(503, "GROQ_API_KEY is not set on the server. See the README.")
 
 
 def check_query(request: QueryRequest, user_id: str, db: Session) -> None:
     get_session(request.session_id, user_id, db)
-    if not config.GROQ_API_KEY:
-        raise HTTPException(503, "GROQ_API_KEY is not set on the server. See the README.")
+    check_model()
 
 
 @router.post("/query", response_model=QueryResponse)
