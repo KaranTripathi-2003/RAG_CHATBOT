@@ -193,6 +193,18 @@ def test_chat_replies_without_searching(model, library):
     assert (final["answer"], nodes) == ("Hello!", ["plan"])
 
 
+def test_questions_about_the_assistant_know_its_documents(model, library):
+    model.script(plan("chat"), "I can answer questions about bio.txt.")
+    ask("what u can do", library)
+    assert "- bio.txt" in model.prompts[1] and "- history.txt" in model.prompts[1]
+
+
+def test_the_answer_sees_the_users_own_words(model, library):
+    model.script(plan("documents", "atp"), GOOD, "ATP [1].", OK)
+    ask("explain ATP in 2 lines, in Hindi", library)
+    assert "explain ATP in 2 lines, in Hindi" in model.prompts[2]
+
+
 def test_invalid_json_falls_back_to_plain_search(model, library):
     # Plan, grade and verify are each asked twice before the fallback.
     model.script("?", "?", "?", "?", "ATP [1].", "?", "?")

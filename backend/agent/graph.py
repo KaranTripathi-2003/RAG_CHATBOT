@@ -256,7 +256,12 @@ def _stream(prompt: str, writer: StreamWriter) -> str:
 
 
 def chat(state: State, writer: StreamWriter) -> dict:
-    text = _stream(prompts.chat(state["original_question"], state["history"]), writer)
+    text = _stream(
+        prompts.chat(
+            state["original_question"], state["history"], state["library"], state["allow_web"]
+        ),
+        writer,
+    )
     return {"answer": text, "grounded": "unchecked"}
 
 
@@ -269,7 +274,12 @@ def generate(state: State, writer: StreamWriter) -> dict:
     if feedback:
         writer({"type": "reset"})
     prompt = prompts.answer(
-        state["question"], state["history"], docs, state.get("note", ""), feedback
+        state["question"],
+        state["original_question"],
+        state["history"],
+        docs,
+        state.get("note", ""),
+        feedback,
     )
     text = normalize_citations(_stream(prompt, writer), len(docs))
     return {
