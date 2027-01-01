@@ -1,0 +1,102 @@
+import uuid
+
+import docx
+import pytest
+from langchain_core.documents import Document
+
+from rag import loader
+from rag.chunker import split_documents
+from rag.loader import check_public_url, load_document, load_from_url
+from rag.retriever import fuse, hybrid_search
+from rag.store import delete_chunks, get_chunks, source_name, store_chunks
+
+
+def add(user_id, *texts):
+    doc_id = uuid.uuid4().hex
+    chunks = [
+        Document(page_content=t, metadata={"source": "a.txt", "chunk_index": i})
+        for i, t in enumerate(texts)
+    ]
+    store_chunks(chunks, doc_id, user_id)
+    return doc_id
+
+
+def test_rrf_prefers_chunks_found_by_both_searches():
+    a, b, c = (Document(id=i, page_content=i) for i in "abc")
+    assert next(d.id for d in fuse([[a, b], [c, b]])) == "b"
+
+
+def test_exact_terms_are_found_and_users_are_isolated():
+    alice, bob = uuid.uuid4().hex, uuid.uuid4().hex
+    add(alice, *[f"filler sentence number {i}" for i in range(30)], "error code XK-4471 means overheat")
+    add(bob, "bob's secret about XK-4471")
+    found = hybrid_search(["XK-4471"], alice, k=3)
+    assert "overheat" in found[0].page_content
+    assert not any("bob" in d.page_content for d in found)
+    assert hybrid_search(["XK-4471"], "nobody") == []
+
+
+def test_chunks_keep_reading_order_and_delete_is_scoped_to_the_owner():
+    user = uuid.uuid4().hex
+    doc_id = add(user, *[f"part {i}" for i in range(12)])
+    assert [d.page_content for d in get_chunks(user)] == [f"part {i}" for i in range(12)]
+    delete_chunks(doc_id, "attacker")
+    assert len(get_chunks(user)) == 12
+    delete_chunks(doc_id, user)
+    assert get_chunks(user) == []
+
+
+def test_loaders(tmp_path):
+    (tmp_path / "a.txt").write_bytes("caf\xe9".encode("cp1252"))
+    assert load_document(str(tmp_path / "a.txt"), "n.txt")[0].page_content == "café"
+
+    (tmp_path / "a.csv").write_text('name,note\nAda,"two\nlines"\nBob\n', encoding="utf-8")
+    rows = load_document(str(tmp_path / "a.csv"), "n.csv")
+    assert rows[0].page_content == "name: Ada\nnote: two\nlines"
+    assert rows[1].page_content == "name: Bob\nnote: "
+    assert rows[0].metadata["source"] == "n.csv"
+
+    file = docx.Document()
+    file.add_paragraph("Intro")
+    table = file.add_table(1, 2)
+    table.cell(0, 0).text, table.cell(0, 1).text = "k", "v"
+    file.save(tmp_path / "a.docx")
+    assert load_document(str(tmp_path / "a.docx"), "n.docx")[0].page_content == "Intro\nk | v"
+
+    (tmp_path / "empty.txt").write_text("  ")
+    with pytest.raises(ValueError, match="No readable text"):
+        load_document(str(tmp_path / "empty.txt"), "empty.txt")
+
+
+def test_documents_from_the_first_version_show_their_real_name():
+    old = {"source": f"C:/data/uploads/{'a' * 32}_bio.pdf", "filename": f"{'a' * 32}_bio.pdf"}
+    assert source_name(Document(page_content="", metadata=old)) == "bio.pdf"
+
+
+def test_chunks_are_numbered():
+    chunks = split_documents([Document(page_content="word " * 1000)])
+    assert [c.metadata["chunk_index"] for c in chunks] == list(range(len(chunks)))
+
+
+@pytest.mark.parametrize("url", [
+    "http://127.0.0.1:8000/", "http://localhost/", "http://169.254.169.254/latest/meta-data",
+    "http://10.0.0.1/", "http://[::1]/", "http://[::ffff:127.0.0.1]/", "file:///etc/passwd", "nonsense",
+])
+def test_private_addresses_are_rejected(url):
+    with pytest.raises(ValueError):
+        check_public_url(url)
+
+
+def test_redirect_to_a_private_address_is_rejected(monkeypatch):
+    class Redirect:
+        is_redirect, headers = True, {"Location": "http://127.0.0.1/admin"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+    monkeypatch.setattr(loader.requests, "get", lambda *a, **k: Redirect())
+    with pytest.raises(ValueError, match="Private"):
+        load_from_url("http://8.8.8.8/")
