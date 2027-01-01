@@ -6,7 +6,6 @@ import {
 import { Chat } from "./Chat";
 import { Guide } from "./Guide";
 import { Library } from "./Library";
-import { Memory } from "./Memory";
 import { Panel, type Tab } from "./Panel";
 import { Sidebar, type View } from "./Sidebar";
 import { Study } from "./Study";
@@ -221,7 +220,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   // One question from each document first, then their second ones.
   const starters = [0, 1, 2].flatMap((n) => docs.flatMap((d) => d.questions[n] ?? [])).slice(0, 3);
   const key = current ?? "new";
-  const title = view !== "chat" ? { study: "Study", memory: "Memory" }[view] : sessions.find((s) => s.session_id === current)?.title ?? "New chat";
+  const title = view === "study" ? "Study" : sessions.find((s) => s.session_id === current)?.title ?? "New chat";
   return (
     <div className={collapsed ? "workspace collapsed" : "workspace"}>
       {menuOpen && <div className="backdrop" onClick={() => setMenuOpen(false)} />}
@@ -291,7 +290,6 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
         </header>
         {view !== "chat" && error && <p className="alert page-alert" role="alert">{error}</p>}
         {view === "study" && <Study docs={docs} openDocuments={() => openPanel("documents")} />}
-        {view === "memory" && <Memory onTry={tryQuestion} onError={fail} />}
         {view === "chat" && <Chat
           key={key}
           messages={current ? messages[current] : []}

@@ -1,5 +1,5 @@
 import {
-  Brain, Check, Compass, FileUp, Files, Globe, GraduationCap, ListTree, MessageCircleQuestion, Mic, PanelLeftClose, PenLine, Quote,
+  Check, Compass, FileUp, Files, Globe, GraduationCap, ListTree, MessageCircleQuestion, Mic, PanelLeftClose, PenLine, Quote,
   RotateCcw, Scale, Search, ShieldCheck, Shuffle, Telescope, Volume2, type LucideIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -63,7 +63,8 @@ export function Guide({ done, firstDocument, onAdd, onTry }: Props) {
 
       <section>
         <h3>Ask it like this</h3>
-        <p>Say how long, what format or which language you want. Pick one to put it in the question box.</p>
+        <p>Say how long, what format or which language you want. Pick one to put it in the question box.
+          Start with "remember" or "always", and it will keep to that in every chat.</p>
         <ul className="prompts">
           {[
             `Summarize ${firstDocument ? `"${firstDocument}"` : "my document"} in 5 bullet points`,
@@ -91,7 +92,6 @@ const KEYS: { icon: LucideIcon; name: string; text: string }[] = [
   { icon: Globe, name: "Web search", text: "Turn on to also look online when your documents don't have the answer." },
   { icon: Telescope, name: "Research", text: "Turn on for a big question. It researches each part and writes a report." },
   { icon: GraduationCap, name: "Study", text: "Get quizzed on your documents. What you miss comes back later." },
-  { icon: Brain, name: "Memory", text: 'See and delete what it remembers, such as "always answer in Hindi".' },
   { icon: Mic, name: "Microphone", text: "Speak your question instead of typing." },
   { icon: Volume2, name: "Listen", text: "Hear an answer read aloud." },
   { icon: PanelLeftClose, name: "Hide sidebar", text: "Give the chat more room." },

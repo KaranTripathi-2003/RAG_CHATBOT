@@ -348,29 +348,13 @@ def delete_session(
     return {"message": "Session deleted"}
 
 
-# ── Memory ───────────────────────────────────────────────────────────────────
+# ── Memory: managed by talking to the assistant ──────────────────────────────
 
 
 def get_memories(user_id: str, db: Session) -> list[dict]:
     """Oldest first."""
     memories = db.query(Memory).filter(Memory.user_id == int(user_id)).order_by(Memory.id)
     return [{"id": m.id, "text": m.text} for m in memories]
-
-
-@router.get("/memories")
-def list_memories(user_id: str = Depends(get_current_user), db: Session = Depends(get_db)):
-    return get_memories(user_id, db)[::-1]
-
-
-@router.delete("/memories/{memory_id}")
-def delete_memory(
-    memory_id: int, user_id: str = Depends(get_current_user), db: Session = Depends(get_db)
-):
-    mine = db.query(Memory).filter(Memory.user_id == int(user_id), Memory.id == memory_id)
-    if not mine.delete():
-        raise HTTPException(404, "Memory not found")
-    db.commit()
-    return {"message": "Memory deleted"}
 
 
 # ── Study mode ───────────────────────────────────────────────────────────────
