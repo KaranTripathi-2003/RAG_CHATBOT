@@ -1,12 +1,29 @@
-from sqlalchemy import create_engine, Column, Integer, String, DateTime, ForeignKey, Text
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker, relationship
-from datetime import datetime
+from datetime import UTC, datetime
+
+from sqlalchemy import (
+    JSON,
+    Column,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    create_engine,
+    inspect,
+    text,
+)
+from sqlalchemy.orm import declarative_base, relationship, sessionmaker
+
 from config import DATABASE_URL
 
 engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
 SessionLocal = sessionmaker(bind=engine)
 Base = declarative_base()
+
+
+def utcnow() -> datetime:
+    """Naive UTC, which is what SQLite stores."""
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 class User(Base):
@@ -15,8 +32,20 @@ class User(Base):
     username = Column(String, unique=True, index=True, nullable=False)
     email = Column(String, unique=True, index=True, nullable=False)
     hashed_password = Column(String, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     sessions = relationship("ChatSession", back_populates="user")
+
+
+class Document(Base):
+    """A file or web page the user has indexed. Its chunks live in Chroma."""
+    __tablename__ = "documents"
+    id = Column(Integer, primary_key=True, index=True)
+    doc_id = Column(String, unique=True, index=True, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    name = Column(String, nullable=False)
+    kind = Column(String, nullable=False)  # "file" or "url"
+    chunks = Column(Integer, default=0)
+    created_at = Column(DateTime, default=utcnow)
 
 
 class ChatSession(Base):
@@ -25,9 +54,14 @@ class ChatSession(Base):
     session_id = Column(String, unique=True, index=True, nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"))
     title = Column(String, default="New Chat")
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     user = relationship("User", back_populates="sessions")
-    messages = relationship("ChatMessage", back_populates="session")
+    messages = relationship(
+        "ChatMessage",
+        back_populates="session",
+        cascade="all, delete-orphan",
+        order_by="ChatMessage.id",
+    )
 
 
 class ChatMessage(Base):
@@ -36,11 +70,24 @@ class ChatMessage(Base):
     session_id = Column(Integer, ForeignKey("chat_sessions.id"))
     role = Column(String, nullable=False)
     content = Column(Text, nullable=False)
-    timestamp = Column(DateTime, default=datetime.utcnow)
+    sources = Column(JSON)  # cited passages
+    steps = Column(JSON)  # what the agent did
+    grounded = Column(String)  # "yes", "no" or "unchecked"
+    timestamp = Column(DateTime, default=utcnow)
     session = relationship("ChatSession", back_populates="messages")
 
 
-Base.metadata.create_all(bind=engine)
+def init_db() -> None:
+    Base.metadata.create_all(bind=engine)
+    # create_all never alters existing tables, so add columns newer than the user's database.
+    existing = {c["name"] for c in inspect(engine).get_columns("chat_messages")}
+    with engine.begin() as conn:
+        for name, sql_type in (("sources", "JSON"), ("steps", "JSON"), ("grounded", "VARCHAR")):
+            if name not in existing:
+                conn.execute(text(f"ALTER TABLE chat_messages ADD COLUMN {name} {sql_type}"))
+
+
+init_db()
 
 
 def get_db():
