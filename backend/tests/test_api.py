@@ -1,0 +1,141 @@
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+import groq
+import httpx
+import pytest
+
+import config
+
+
+def upload(client, name="bio.txt", data=b"Mitochondria make ATP."):
+    return client.post("/api/ingest", files={"file": (name, data)})
+
+
+def new_session(client):
+    return client.post("/api/sessions/create").json()["session_id"]
+
+
+ANSWER = (
+    {"route": "documents", "question": "q", "queries": ["mitochondria"]},
+    {"parts": [{"part": "q", "passages": [1]}]}, "They make ATP [1].", {"unsupported": []},
+)
+
+
+def test_upload_ask_and_read_back(client, model):
+    assert upload(client).json()["name"] == "bio.txt"
+    assert os.listdir(config.UPLOAD_DIR) == []  # the original file is not kept
+    session = new_session(client)
+    model.script(*ANSWER)
+    body = client.post("/api/query", json={"question": "What?", "session_id": session}).json()
+    assert body["answer"] == "They make ATP [1]."
+    assert body["sources"][0]["source"] == "bio.txt"
+
+    messages = client.get(f"/api/sessions/{session}/messages").json()
+    assert [m["role"] for m in messages] == ["user", "assistant"]
+    assert messages[1]["sources"] == body["sources"]
+    assert messages[1]["grounded"] == "yes"
+    assert client.get("/api/sessions").json()[0]["title"] == "What?"
+
+    model.script({"route": "chat"}, "You asked about ATP.")
+    client.post("/api/query", json={"question": "And before?", "session_id": session})
+    assert "They make ATP [1]." in model.prompts[0]  # the planner sees the conversation
+
+
+def test_stream_sends_steps_then_tokens_then_final(client, model):
+    upload(client)
+    model.script(*ANSWER)
+    body = {"question": "What?", "session_id": new_session(client)}
+    lines = client.post("/api/query/stream", json=body).text.strip().split("\n\n")
+    types = [json.loads(line.removeprefix("data: "))["type"] for line in lines]
+    assert types[0] == "step" and "token" in types and types[-1] == "final"
+
+
+def test_model_errors_are_explained_and_not_saved(client, model):
+    session = new_session(client)
+    response = httpx.Response(429, request=httpx.Request("POST", "http://x"))
+    error = groq.RateLimitError("org-secret-id: try again in 14m24s", response=response, body=None)
+    body = {"question": "What?", "session_id": session}
+
+    model.script(error)
+    reply = client.post("/api/query", json=body)
+    assert reply.status_code == 429 and "org-secret-id" not in reply.text
+    assert "Try again in 14m." in reply.text
+    model.script(error)
+    event = json.loads(client.post("/api/query/stream", json=body).text.removeprefix("data: "))
+    assert event["type"] == "error" and "rate limit" in event["message"]
+    assert client.get(f"/api/sessions/{session}/messages").json() == []
+
+
+def test_missing_api_key_is_explained(client, monkeypatch):
+    monkeypatch.setattr(config, "GROQ_API_KEY", "")
+    body = {"question": "What?", "session_id": new_session(client)}
+    reply = client.post("/api/query/stream", json=body)
+    assert reply.status_code == 503 and "GROQ_API_KEY" in reply.json()["detail"]
+
+
+def test_users_cannot_reach_each_others_data(new_client):
+    alice, bob = new_client(), new_client()
+    doc_id = upload(alice).json()["doc_id"]
+    session = new_session(alice)
+    assert bob.get("/api/documents").json() == []
+    assert bob.delete(f"/api/documents/{doc_id}").status_code == 404
+    assert bob.get(f"/api/sessions/{session}/messages").status_code == 404
+    assert bob.delete(f"/api/sessions/{session}").status_code == 404
+    body = {"question": "What?", "session_id": session}
+    assert bob.post("/api/query", json=body).status_code == 404
+    assert bob.post("/api/query/stream", json=body).status_code == 404
+
+
+def test_delete_document(client):
+    doc_id = upload(client).json()["doc_id"]
+    assert client.delete(f"/api/documents/{doc_id}").status_code == 200
+    assert client.get("/api/documents").json() == []
+
+
+@pytest.mark.parametrize("name, data, status", [
+    ("x.exe", b"x", 400), ("x.pdf", b"not a pdf", 400), ("x.txt", b"", 400),
+])
+def test_bad_uploads_get_a_clear_error(client, name, data, status):
+    assert upload(client, name, data).status_code == status
+    assert client.get("/api/documents").json() == []
+    assert os.listdir(config.UPLOAD_DIR) == []
+
+
+def test_upload_limits_and_path_traversal(client, monkeypatch):
+    assert upload(client, "../../evil.txt").json()["name"] == "evil.txt"
+    monkeypatch.setattr(config, "MAX_UPLOAD_MB", 0)
+    assert upload(client).status_code == 413
+
+
+def test_auth(client):
+    me = client.get("/api/auth/me").json()
+    login = {"username": me["username"], "password": "correct horse"}
+    assert client.post("/api/auth/login", json=login).status_code == 200
+    assert client.post("/api/auth/login", json={**login, "password": "no"}).status_code == 401
+    assert client.post("/api/auth/login", json={**login, "password": "x" * 100}).status_code == 401
+    signup = {"username": "someone", "email": "a@b.co", "password": "é" * 40}
+    assert client.post("/api/auth/signup", json=signup).status_code == 422  # 80 bytes
+    bad = {"Authorization": "Bearer nope"}
+    assert client.get("/api/auth/me", headers=bad).status_code == 401
+
+
+def test_database_from_the_first_version_is_upgraded(tmp_path):
+    db = sqlite3.connect(tmp_path / "database.db")
+    db.execute("CREATE TABLE chat_messages (id INTEGER PRIMARY KEY, session_id INTEGER, "
+               "role VARCHAR NOT NULL, content TEXT NOT NULL, timestamp DATETIME)")
+    db.execute("INSERT INTO chat_messages VALUES (1, 1, 'user', 'old message', NULL)")
+    db.commit()
+    db.close()
+    code = ("from database import *; "
+            "m = SessionLocal().query(ChatMessage).one(); print(m.content, m.sources)")
+    for _ in range(2):  # the second start must not try to add the columns again
+        result = subprocess.run(
+            [sys.executable, "-c", code], cwd=Path(config.BASE_DIR) / "backend",
+            env={**os.environ, "DATA_DIR": str(tmp_path)}, capture_output=True, text=True, check=False,
+        )
+        assert result.stdout.strip() == "old message None", result.stderr
