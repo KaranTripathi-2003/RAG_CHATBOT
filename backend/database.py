@@ -50,6 +50,14 @@ class Document(Base):
     created_at = Column(DateTime, default=utcnow)
 
 
+class DocumentTable(Base):
+    """The rows of a CSV document, kept so the agent can calculate over all of them."""
+    __tablename__ = "document_tables"
+    doc_id = Column(String, primary_key=True)
+    columns = Column(JSON, nullable=False)
+    rows = Column(JSON, nullable=False)
+
+
 class ChatSession(Base):
     __tablename__ = "chat_sessions"
     id = Column(Integer, primary_key=True, index=True)

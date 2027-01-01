@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 import config
+from database import DocumentTable, SessionLocal
 
 
 def upload(client, name="bio.txt", data=b"Mitochondria make ATP."):
@@ -164,3 +165,15 @@ def test_followups_are_saved_with_the_answer(client, model):
     assert body["followups"] == ["What uses ATP?"]
     messages = client.get(f"/api/sessions/{session}/messages").json()
     assert messages[1]["followups"] == ["What uses ATP?"]
+
+
+def test_csv_rows_can_be_calculated_and_are_deleted_with_the_file(client, model):
+    doc_id = upload(client, "s.csv", b"Item,Price\nPen,2\nBook,5\n").json()["doc_id"]
+    model.script(
+        {"route": "table"}, {"sql": 'SELECT SUM("Price") AS total FROM t1'}, "7 [1].", {"unsupported": []},
+    )
+    body = {"question": "Total?", "session_id": new_session(client)}
+    assert "total\n7" in client.post("/api/query", json=body).json()["sources"][0]["snippet"]
+    client.delete(f"/api/documents/{doc_id}")
+    with SessionLocal() as db:
+        assert db.get(DocumentTable, doc_id) is None

@@ -27,10 +27,19 @@ from auth import (
     hash_password,
     verify_password,
 )
-from database import ChatMessage, ChatSession, Document, SessionLocal, User, get_db
+from database import (
+    ChatMessage,
+    ChatSession,
+    Document,
+    DocumentTable,
+    SessionLocal,
+    User,
+    get_db,
+)
 from rag.chunker import split_documents
-from rag.loader import LOADERS, load_document, load_from_url
+from rag.loader import LOADERS, load_document, load_from_url, read_text
 from rag.store import delete_chunks, get_chunks, get_vector_store, store_chunks
+from rag.tables import read_csv
 
 logger = logging.getLogger(__name__)
 
@@ -151,10 +160,13 @@ def get_me(user_id: str = Depends(get_current_user), db: Session = Depends(get_d
 # ── Documents ────────────────────────────────────────────────────────────────
 
 
-def index_document(load, kind: str, user_id: str, db: Session) -> IngestResponse:
+def index_document(
+    load, kind: str, user_id: str, db: Session, load_table=lambda: None
+) -> IngestResponse:
     """Load, chunk and store one document, turning bad input into a clear 400."""
     try:
         pages = load()
+        table = load_table()
     except (ValueError, requests.RequestException) as error:
         raise HTTPException(400, str(error))
     except Exception:  # parsers raise many different errors on damaged files
@@ -166,6 +178,9 @@ def index_document(load, kind: str, user_id: str, db: Session) -> IngestResponse
     name = pages[0].metadata["source"]
     store_chunks(chunks, doc_id, user_id)
     db.add(Document(doc_id=doc_id, user_id=int(user_id), name=name, kind=kind, chunks=len(chunks)))
+    if table:
+        columns, rows = table
+        db.add(DocumentTable(doc_id=doc_id, columns=columns, rows=rows))
     db.commit()
     return IngestResponse(doc_id=doc_id, name=name, chunks=len(chunks), message=f"Indexed {name}")
 
@@ -188,7 +203,10 @@ def ingest(
     try:
         with open(path, "wb") as f:
             f.write(file.file.read())
-        return index_document(lambda: load_document(path, name), "file", user_id, db)
+        return index_document(
+            lambda: load_document(path, name), "file", user_id, db,
+            lambda: read_csv(read_text(path)) if ext == ".csv" else None,
+        )
     finally:
         if os.path.exists(path):
             os.remove(path)
@@ -255,6 +273,7 @@ def delete_document(
 ):
     doc = get_document(doc_id, user_id, db)
     delete_chunks(doc_id, user_id)
+    db.query(DocumentTable).filter(DocumentTable.doc_id == doc_id).delete()
     db.delete(doc)
     db.commit()
     return {"message": "Document deleted"}
@@ -333,6 +352,13 @@ def answer_events(request: QueryRequest, user_id: str) -> Iterator[dict]:
         if request.doc_ids:
             docs = docs.filter(Document.doc_id.in_(request.doc_ids))
         library = [{"doc_id": d.doc_id, "name": d.name} for d in docs]
+        ids = [d["doc_id"] for d in library]
+        columns = dict(
+            db.query(DocumentTable.doc_id, DocumentTable.columns)
+            .filter(DocumentTable.doc_id.in_(ids)).tuples()
+        )
+        for d in library:
+            d["columns"] = columns.get(d["doc_id"])
         db.rollback()  # do not hold a read transaction open while the model works
 
         for event in run_agent(

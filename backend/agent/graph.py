@@ -5,8 +5,11 @@
           │                 └──────────────┼──────┘                    ├─────────┘ unsupported
           │                                └─ out of retries → web ────┤
           ├─ summarize → read documents ───────────────────────────────┤
-          ├─ web → web search ─────────────────────────────────────────┘
+          ├─ web → web search ─────────────────────────────────────────┤
+          ├─ table → query the rows ───────────────────────────────────┘
           └─ chat → reply → done
+
+A question that needs arithmetic passes through "calculate" just before "generate".
 
 Deep research takes its own way to the same "generate" step:
 
@@ -16,6 +19,7 @@ Deep research takes its own way to the same "generate" step:
 import logging
 import operator
 import re
+import sqlite3
 from collections.abc import Iterator
 from typing import Annotated, Literal, TypedDict
 
@@ -26,6 +30,7 @@ from langgraph.types import StreamWriter
 from pydantic import BaseModel, Field
 
 from agent import llm, prompts
+from agent.calculator import calculate as evaluate
 from config import (
     MAX_CONTEXT_CHUNKS,
     MAX_REGENERATIONS,
@@ -36,22 +41,37 @@ from config import (
     RETRIEVAL_K,
     WEB_SEARCH_ENABLED,
 )
-from rag import retriever, store
+from rag import retriever, store, tables
 
 logger = logging.getLogger(__name__)
 
 # Named because the library's automatic choice often returns nothing.
 WEB_ENGINES = ("duckduckgo", "bing", "brave")
+MAX_TABLES = 3  # tables one query may use
 RESEARCH_EXTRA = 2  # questions the review may add
 RESEARCH_KEEP = 4  # passages kept per research question
 NOT_FOUND = "I couldn't find anything about this in your documents."
 
 
 class Plan(BaseModel):
-    route: Literal["documents", "summarize", "web", "chat"] = "documents"
+    route: Literal["documents", "summarize", "table", "web", "chat"] = "documents"
     question: str = ""
     queries: list[str] = Field(default_factory=list)
     documents: list[int] = Field(default_factory=list)
+    calculate: bool = False
+
+
+class TableQuery(BaseModel):
+    sql: str
+
+
+class Calculation(BaseModel):
+    label: str
+    expression: str
+
+
+class Calculations(BaseModel):
+    calculations: list[Calculation]
 
 
 class Part(BaseModel):
@@ -103,6 +123,9 @@ class State(TypedDict, total=False):
     queries: list[str]  # searches to run next
     tried: Annotated[list[str], operator.add]
     summary_ids: list[str] | None
+    table_ids: list[str]
+    calculate: bool  # the answer needs arithmetic
+    calculations: str
     candidates: list[Document]  # found, not yet graded
     seen: Annotated[list[str], operator.add]  # ids already graded
     documents: list[Document]  # passages the answer may use
@@ -151,14 +174,17 @@ def plan(state: State) -> dict:
     ) or Plan()
 
     route = result.route
-    if route == "web" and not state["allow_web"]:
+    table_ids = [d["doc_id"] for d in library if d.get("columns")]
+    if route == "web" and not state["allow_web"] or route == "table" and not table_ids:
         route = "documents"
+    chosen = _pick(result.documents, library)
     question = result.question.strip() or original
     queries = _clean_queries(result.queries, 3) or [question]
 
     titles = {
         "documents": "Planned a document search",
         "summarize": "Planned a document summary",
+        "table": "Planned a calculation over a table",
         "web": "Planned a web search",
         "chat": "Replying directly",
     }
@@ -167,7 +193,9 @@ def plan(state: State) -> dict:
         "route": route,
         "question": question,
         "queries": queries,
-        "summary_ids": _pick(result.documents, library) or state["doc_ids"],
+        "summary_ids": chosen or state["doc_ids"],
+        "table_ids": [i for i in table_ids if i in chosen] or table_ids,
+        "calculate": result.calculate,
         "documents": [],
         "rewrites": 0,
         "regenerations": 0,
@@ -285,6 +313,54 @@ def web_search(state: State) -> dict:
     }
 
 
+def query_table(state: State) -> dict:
+    """Answer from every row of a table by running a query, instead of reading a few passages."""
+    chosen = [d for d in state["library"] if d["doc_id"] in state["table_ids"]][:MAX_TABLES]
+    found = tables.load_tables(chosen)
+    description, error = tables.describe(found), ""
+    for _ in range(2):
+        # The stronger model, because a wrong query gives a wrong answer that looks right.
+        result = llm.decide(
+            prompts.table_query(state["question"], description, error), TableQuery, fast=False
+        )
+        if not result or not result.sql.strip():
+            break
+        try:
+            columns, rows, cut = tables.run_sql(found, result.sql)
+        except (sqlite3.Error, sqlite3.Warning) as problem:
+            error = str(problem)
+            continue
+        lines = [" | ".join("" if v is None else str(v) for v in row) for row in rows]
+        names = ", ".join(t.name for t in found)
+        text = (
+            f"Worked out from all {sum(len(t.rows) for t in found)} rows.\n\n"
+            + "\n".join([" | ".join(columns), *(lines or ["(no matching rows)"])])
+            + (f"\n(only the first {len(rows)} results are shown)" if cut else "")
+            + f"\n\nQuery: {result.sql}"
+        )
+        return {
+            "documents": [Document(id="table", page_content=text, metadata={"source": names})],
+            "steps": _step("query_table", f"Calculated over {names}", result.sql),
+        }
+    return {"steps": _step("query_table", "The table could not answer this, so searching instead", error)}
+
+
+def calculate(state: State) -> dict:
+    result = llm.decide(prompts.calculate(state["question"], state["documents"]), Calculations)
+    lines = []
+    for item in result.calculations[:8] if result else []:
+        try:
+            lines.append(f"{item.label}: {item.expression} = {evaluate(item.expression)}")
+        except ValueError as error:
+            logger.info("Skipped the calculation %r: %s", item.expression, error)
+    if not lines:
+        return {"steps": _step("calculate", "No calculation was possible")}
+    return {
+        "calculations": prompts.calculation_note(lines),
+        "steps": _step("calculate", "Did the math", "; ".join(lines)),
+    }
+
+
 def outline(state: State) -> dict:
     original = state["original_question"]
     result = llm.decide(
@@ -389,7 +465,8 @@ def generate(state: State, writer: StreamWriter) -> dict:
         state["original_question"],
         state["history"],
         docs,
-        prompts.report_note(findings) if findings else state.get("note", ""),
+        prompts.report_note(findings) if findings
+        else state.get("note", "") + state.get("calculations", ""),
         feedback,
     )
     text = normalize_citations(_stream(prompt, writer), len(docs))
@@ -405,7 +482,11 @@ def generate(state: State, writer: StreamWriter) -> dict:
 def verify(state: State) -> dict:
     # The stronger model is better at spotting a true fact that the passages never mention.
     result = llm.decide(
-        prompts.verify(state["question"], state["answer"], state["documents"]), Verdict, fast=False
+        prompts.verify(
+            state["question"], state["answer"], state["documents"], state.get("calculations", "")
+        ),
+        Verdict,
+        fast=False,
     )
     if result is None:
         return {"grounded": "unchecked", "steps": _step("verify", "Could not check the answer")}
@@ -445,16 +526,25 @@ def after_research(state: State) -> str:
 
 def after_plan(state: State) -> str:
     return {
-        "documents": "retrieve", "summarize": "read_documents", "web": "web_search", "chat": "chat",
+        "documents": "retrieve", "summarize": "read_documents", "table": "query_table",
+        "web": "web_search", "chat": "chat",
     }[state["route"]]
+
+
+def ready(state: State) -> str:
+    return "calculate" if state.get("calculate") and state["documents"] else "generate"
+
+
+def after_query_table(state: State) -> str:
+    return "generate" if state["documents"] else "retrieve"
 
 
 def after_grade(state: State) -> str:
     if state["sufficient"]:
-        return "generate"
+        return ready(state)
     if not state["exhausted"] and state["rewrites"] < MAX_REWRITES:
         return "rewrite"
-    return "web_search" if state["allow_web"] else "generate"
+    return "web_search" if state["allow_web"] else ready(state)
 
 
 def after_generate(state: State) -> str:
@@ -471,19 +561,23 @@ def build_graph():
     graph = StateGraph(State)
     for node in (
         plan, retrieve, grade, rewrite, read_documents, web_search, chat, generate, verify,
-        outline, investigate, review,
+        outline, investigate, review, query_table, calculate,
     ):
         graph.add_node(node.__name__, node)
     graph.add_conditional_edges(START, start, ["plan", "outline"])
     graph.add_conditional_edges("outline", after_outline, ["investigate", "plan"])
     graph.add_conditional_edges("investigate", after_research, ["investigate", "review", "generate"])
     graph.add_conditional_edges("review", after_research, ["investigate", "generate"])
-    graph.add_conditional_edges("plan", after_plan, ["retrieve", "read_documents", "web_search", "chat"])
+    graph.add_conditional_edges(
+        "plan", after_plan, ["retrieve", "read_documents", "query_table", "web_search", "chat"]
+    )
     graph.add_edge("retrieve", "grade")
-    graph.add_conditional_edges("grade", after_grade, ["generate", "rewrite", "web_search"])
+    graph.add_conditional_edges("grade", after_grade, ["generate", "calculate", "rewrite", "web_search"])
     graph.add_edge("rewrite", "retrieve")
     graph.add_edge("read_documents", "generate")
-    graph.add_edge("web_search", "generate")
+    graph.add_conditional_edges("web_search", ready, ["generate", "calculate"])
+    graph.add_conditional_edges("query_table", after_query_table, ["generate", "retrieve"])
+    graph.add_edge("calculate", "generate")
     graph.add_conditional_edges("generate", after_generate, ["verify", END])
     graph.add_conditional_edges("verify", after_verify, ["generate", END])
     graph.add_edge("chat", END)

@@ -5,8 +5,10 @@ import pytest
 from langchain_core.documents import Document
 
 from agent import graph
+from agent.calculator import calculate
 from agent.graph import normalize_citations, run_agent
 from agent.llm import parse_json
+from database import DocumentTable, SessionLocal
 from rag.store import store_chunks
 
 
@@ -267,3 +269,57 @@ def test_small_talk_is_not_researched(model, library):
     model.script({"tasks": []}, plan("chat"), "Hello!")
     final, _, _ = ask("hi", library, deep=True)
     assert final["answer"] == "Hello!"
+
+
+@pytest.fixture
+def sales(library):
+    user_id, docs = library
+    doc_id = uuid.uuid4().hex
+    with SessionLocal() as db:
+        db.add(DocumentTable(doc_id=doc_id, columns=["Region", "Amount"], rows=[["North", 5], ["South", 7]]))
+        db.commit()
+    return user_id, [*docs, {"doc_id": doc_id, "name": "sales.csv", "columns": ["Region", "Amount"]}]
+
+
+def test_table_questions_run_a_query_and_fix_its_mistakes(model, sales):
+    model.script(
+        plan("table", documents=[3]), {"sql": 'SELECT SUM("Amout") FROM t1 x, nope'},
+        {"sql": 'SELECT SUM("Amount") AS "Total" FROM t1'}, "The total is 12 [1].", OK,
+    )
+    final, nodes, _ = ask("Total sales?", sales)
+    assert nodes == ["plan", "query_table", "generate", "verify"]
+    assert "sales.csv (table with columns: Region, Amount)" in model.prompts[0]
+    assert "no such table: nope" in model.prompts[2]
+    assert final["sources"][0]["source"] == "sales.csv"
+    assert "Total\n12" in final["sources"][0]["snippet"]
+
+
+def test_a_table_that_cannot_answer_falls_back_to_search(model, sales):
+    model.script(plan("table", "mitochondria ATP"), {"sql": ""}, GOOD, "ATP [1].", OK)
+    _, nodes, _ = ask("?", sales)
+    assert nodes[:3] == ["plan", "query_table", "retrieve"]
+
+
+def test_arithmetic_is_done_by_the_calculator(model, library):
+    sums = [{"label": "Years since", "expression": "2024 - 1648"}, {"label": "Bad", "expression": "x()"}]
+    model.script(plan("documents", "treaty", calculate=True), GOOD, {"calculations": sums}, "376 [1].", OK)
+    _, nodes, _ = ask("How long ago?", library)
+    assert nodes == ["plan", "retrieve", "grade", "calculate", "generate", "verify"]
+    for prompt in model.prompts[3:5]:  # the answer and its check
+        assert "Years since: 2024 - 1648 = 376" in prompt and "Bad" not in prompt
+
+
+@pytest.mark.parametrize("expression, result", [
+    ("(120 - 100) / 100 * 100", "20"), ("round(10 / 3, 2)", "3.33"), ("-2 ** 2", "-4"),
+    ("12345678901 + 1", "12345678902"),
+])
+def test_calculator(expression, result):
+    assert calculate(expression) == result
+
+
+@pytest.mark.parametrize("expression", [
+    "1 / 0", "9 ** 9 ** 9", "__import__('os')", "(1).real", "'a' * 9", "1 +", "True", "(-1) ** 0.5",
+])
+def test_calculator_refuses_anything_else(expression):
+    with pytest.raises(ValueError):
+        calculate(expression)
