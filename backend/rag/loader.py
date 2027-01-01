@@ -7,7 +7,7 @@ from urllib.parse import urljoin, urlparse
 
 import docx
 import requests
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString
 from langchain_core.documents import Document
 from pypdf import PdfReader
 
@@ -87,6 +87,43 @@ def check_public_url(url: str) -> None:
         raise ValueError("Private and local addresses are not allowed.")
 
 
+def _page_text(soup: BeautifulSoup) -> str:
+    return "\n".join(line for line in soup.get_text("\n", strip=True).splitlines() if line)
+
+
+def _extract_text(html: bytes) -> tuple[str, str]:
+    """Return a page's title and its readable text, without menus and link lists."""
+    soup = BeautifulSoup(html, "html.parser")
+    title = soup.title.get_text(strip=True) if soup.title else ""
+    for tag in soup(["script", "style", "noscript", "nav", "footer", "header", "aside", "svg"]):
+        tag.decompose()
+    everything = _page_text(soup)
+
+    # Many sites build menus from plain lists, so drop lists that are nearly all links.
+    for block in soup(["ul", "ol"]):
+        if block.decomposed:
+            continue
+        links = block.find_all("a")
+        linked = sum(len(a.get_text(strip=True)) for a in links)
+        if len(links) >= 3 and linked > 0.8 * len(block.get_text(strip=True)):
+            block.decompose()
+    # Use the marked main content, unless it holds too little to be the real text.
+    areas = [soup, *soup.find_all(["main", "article"]), *soup.select("[role=main]")]
+    texts = [_page_text(area) for area in areas]
+    longest = max(texts[1:], key=len, default="")
+    content = texts[0]
+    if len(longest) > 0.3 * len(content):
+        content = longest
+    elif len(headings := soup("h1")) == 1:
+        # Otherwise start at the page's one main heading, since menus usually come before it.
+        following = headings[0].find_all_next(string=lambda s: type(s) is NavigableString)
+        article = "\n".join(line.strip() for line in following if line.strip())
+        if len(article) > 0.5 * len(content):
+            content = article
+    # A page that is only links, such as an index, is still worth reading.
+    return title, content if len(content) >= 200 else everything
+
+
 def load_from_url(url: str) -> list[Document]:
     """Fetch a web page and keep its readable text."""
     current = url
@@ -115,11 +152,7 @@ def load_from_url(url: str) -> list[Document]:
     else:
         raise ValueError("Too many redirects.")
 
-    soup = BeautifulSoup(body, "html.parser")
-    title = soup.title.get_text(strip=True) if soup.title else ""
-    for tag in soup(["script", "style", "noscript", "nav", "footer", "header", "aside", "svg"]):
-        tag.decompose()
-    content = "\n".join(line for line in soup.get_text("\n", strip=True).splitlines() if line)
+    title, content = _extract_text(body)
     if not content:
         raise ValueError("No readable text found on that page.")
     return [Document(page_content=content, metadata={"source": title or url, "url": url})]
