@@ -113,6 +113,15 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
     document.getElementById("question")?.focus();
   }
 
+  function askNow(question: string, doc?: string) {
+    if (pending[current ?? "new"] || !loaded) return tryQuestion(question);
+    if (window.innerWidth < WIDE) setPanelOpen(false);
+    // Asking about a document that is not ticked would find nothing, so search them all again.
+    const within = doc && scope.size && !scope.has(doc) ? new Set<string>() : scope;
+    setScope(within);
+    send(question, within);
+  }
+
   function collapse(hide: boolean) {
     localStorage.setItem(COLLAPSED_KEY, String(hide));
     setCollapsed(hide);
@@ -124,7 +133,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
     setTheme(next);
   }
 
-  async function send(question: string) {
+  async function send(question: string, within = scope) {
     setError("");
     let id = current;
     const controller = new AbortController();
@@ -149,7 +158,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
     try {
       let finished = false;
       const query = {
-        question, session_id: key, doc_ids: scope.size ? [...scope] : null, allow_web: allowWeb,
+        question, session_id: key, doc_ids: within.size ? [...within] : null, allow_web: allowWeb,
       };
       for await (const event of ask(query, controller.signal)) {
         if (event.type === "step") {
@@ -160,14 +169,14 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
         else if (event.type === "error") throw new Error(event.message);
         else {
           finished = true;
-          const { answer, sources, steps, grounded } = event;
+          const { answer, sources, steps, grounded, followups } = event;
           clearPending(); // in the same render as the saved answer, so nothing shows twice
           setMessages((old) => ({
             ...old,
             [key]: [
               ...(old[key] ?? []),
-              { role: "user", content: question, sources: [], steps: [], grounded: null },
-              { role: "assistant", content: answer, sources, steps, grounded },
+              { role: "user", content: question, sources: [], steps: [], grounded: null, followups: [] },
+              { role: "assistant", content: answer, sources, steps, grounded, followups },
             ],
           }));
         }
@@ -195,6 +204,8 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
     }
   }
 
+  // One question from each document first, then their second ones.
+  const starters = [0, 1, 2].flatMap((n) => docs.flatMap((d) => d.questions[n] ?? [])).slice(0, 3);
   const key = current ?? "new";
   const title = sessions.find((s) => s.session_id === current)?.title ?? "New chat";
   return (
@@ -268,12 +279,13 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
           pending={pending[key]}
           draft={drafts[key] ?? ""}
           setDraft={(text) => setDrafts((old) => ({ ...old, [key]: text }))}
-          send={send}
+          send={askNow}
           error={error}
           notice={health && !health.llm_configured
             ? "The server has no GROQ_API_KEY, so it can't answer yet. See the README."
             : ""}
           hasDocs={docs.length > 0}
+          starters={starters}
           scopeCount={scope.size}
           webAvailable={health?.web_search ?? false}
           allowWeb={allowWeb}
@@ -302,7 +314,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
           />
         }
       >
-        <Library docs={docs} scope={scope} setScope={setScope} refresh={refreshDocs} onError={fail} />
+        <Library docs={docs} scope={scope} setScope={setScope} refresh={refreshDocs} onAsk={askNow} onError={fail} />
       </Panel>
     </div>
   );

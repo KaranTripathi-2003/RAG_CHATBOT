@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 import config
 from agent.graph import run_agent
+from agent.reader import write_overview
 from auth import (
     MAX_PASSWORD_BYTES,
     create_access_token,
@@ -29,7 +30,7 @@ from auth import (
 from database import ChatMessage, ChatSession, Document, SessionLocal, User, get_db
 from rag.chunker import split_documents
 from rag.loader import LOADERS, load_document, load_from_url
-from rag.store import delete_chunks, get_vector_store, store_chunks
+from rag.store import delete_chunks, get_chunks, get_vector_store, store_chunks
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +95,7 @@ class QueryResponse(BaseModel):
     sources: list[dict]
     steps: list[dict]
     grounded: str
+    followups: list[str]
 
 
 class IngestResponse(BaseModel):
@@ -210,20 +212,47 @@ def list_documents(user_id: str = Depends(get_current_user), db: Session = Depen
         {
             "doc_id": d.doc_id, "name": d.name, "kind": d.kind,
             "chunks": d.chunks, "created_at": d.created_at,
+            "summary": d.summary, "questions": d.questions or [],
         }
         for d in docs
     ]
+
+
+def get_document(doc_id: str, user_id: str, db: Session) -> Document:
+    doc = db.query(Document).filter(
+        Document.doc_id == doc_id, Document.user_id == int(user_id)
+    ).first()
+    if not doc:
+        raise HTTPException(404, "Document not found")
+    return doc
+
+
+@router.post("/documents/{doc_id}/overview")
+def document_overview(
+    doc_id: str, user_id: str = Depends(get_current_user), db: Session = Depends(get_db)
+):
+    """A short summary and questions to ask. Written once, then read from the database."""
+    doc = get_document(doc_id, user_id, db)
+    if not doc.summary:
+        check_model()
+        db.rollback()  # do not hold a read transaction open while the model works
+        try:
+            overview = write_overview(get_chunks(user_id, [doc_id]))
+        except Exception as error:
+            raise HTTPException(*describe_error(error))
+        if not overview:
+            raise HTTPException(502, "The overview could not be written. Try again.")
+        doc = get_document(doc_id, user_id, db)  # it may have been deleted meanwhile
+        doc.summary, doc.questions = overview.summary, overview.questions
+        db.commit()
+    return {"summary": doc.summary, "questions": doc.questions or []}
 
 
 @router.delete("/documents/{doc_id}")
 def delete_document(
     doc_id: str, user_id: str = Depends(get_current_user), db: Session = Depends(get_db)
 ):
-    doc = db.query(Document).filter(
-        Document.doc_id == doc_id, Document.user_id == int(user_id)
-    ).first()
-    if not doc:
-        raise HTTPException(404, "Document not found")
+    doc = get_document(doc_id, user_id, db)
     delete_chunks(doc_id, user_id)
     db.delete(doc)
     db.commit()
@@ -269,7 +298,8 @@ def get_session_messages(
     return [
         {
             "role": m.role, "content": m.content, "sources": m.sources or [],
-            "steps": m.steps or [], "grounded": m.grounded, "timestamp": m.timestamp,
+            "steps": m.steps or [], "grounded": m.grounded, "followups": m.followups or [],
+            "timestamp": m.timestamp,
         }
         for m in get_session(session_id, user_id, db).messages
     ]
@@ -317,6 +347,7 @@ def answer_events(request: QueryRequest, user_id: str) -> Iterator[dict]:
                     ChatMessage(
                         role="assistant", content=event["answer"], sources=event["sources"],
                         steps=event["steps"], grounded=event["grounded"],
+                        followups=event["followups"],
                     ),
                 ]
                 db.commit()
@@ -335,13 +366,17 @@ def describe_error(error: Exception) -> tuple[int, str]:
         return 429, f"The Groq rate limit was reached. Try again in {(wait and wait[1]) or '1m'}."
     if isinstance(error, groq.APIError):
         return 502, "The language model is unavailable right now. Try again shortly."
-    return 500, "Something went wrong while answering."
+    return 500, "Something went wrong. Try again."
+
+
+def check_model() -> None:
+    if not config.GROQ_API_KEY:
+        raise HTTPException(503, "GROQ_API_KEY is not set on the server. See the README.")
 
 
 def check_query(request: QueryRequest, user_id: str, db: Session) -> None:
     get_session(request.session_id, user_id, db)
-    if not config.GROQ_API_KEY:
-        raise HTTPException(503, "GROQ_API_KEY is not set on the server. See the README.")
+    check_model()
 
 
 @router.post("/query", response_model=QueryResponse)

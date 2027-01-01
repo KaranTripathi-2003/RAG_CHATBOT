@@ -14,9 +14,10 @@ export type Message = {
   sources: Source[];
   steps: Step[];
   grounded: Grounded;
+  followups: string[];
 };
 export type Session = { session_id: string; title: string; created_at: string };
-export type Doc = { doc_id: string; name: string; kind: "file" | "url"; chunks: number };
+export type Doc = { doc_id: string; name: string; kind: "file" | "url"; chunks: number; summary: string | null; questions: string[] };
 export type User = { id: number; username: string; email: string };
 export type Health = { llm_configured: boolean; web_search: boolean };
 
@@ -24,7 +25,7 @@ export type AgentEvent =
   | ({ type: "step" } & Step)
   | { type: "token"; text: string }
   | { type: "reset" }
-  | { type: "final"; answer: string; sources: Source[]; steps: Step[]; grounded: Grounded }
+  | { type: "final"; answer: string; sources: Source[]; steps: Step[]; grounded: Grounded; followups: string[] }
   | { type: "error"; message: string };
 
 export class ApiError extends Error {
@@ -81,11 +82,12 @@ export const api = {
   messages: (id: string) => json<Message[]>(`/sessions/${id}/messages`),
   documents: () => json<Doc[]>("/documents"),
   deleteDocument: (id: string) => json(`/documents/${id}`, { method: "DELETE" }),
-  addUrl: (url: string) => post<{ message: string }>("/ingest/url", { url }),
+  overview: (id: string) => post(`/documents/${id}/overview`),
+  addUrl: (url: string) => post<{ doc_id: string }>("/ingest/url", { url }),
   upload: (file: File) => {
     const body = new FormData();
     body.append("file", file);
-    return json<{ message: string }>("/ingest", { method: "POST", body });
+    return json<{ doc_id: string }>("/ingest", { method: "POST", body });
   },
 };
 

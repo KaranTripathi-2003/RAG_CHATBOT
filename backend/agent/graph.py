@@ -61,6 +61,7 @@ class Rewrite(BaseModel):
 
 class Verdict(BaseModel):
     unsupported: list[str]  # claims quoted from the answer
+    followups: list[str] = Field(default_factory=list)
 
 
 class State(TypedDict, total=False):
@@ -90,6 +91,7 @@ class State(TypedDict, total=False):
     # Output
     answer: str
     grounded: str
+    followups: list[str]
     steps: Annotated[list[dict], operator.add]
 
 
@@ -207,7 +209,7 @@ def read_documents(state: State) -> dict:
     total = len(chunks)
     note = ""
     if total > MAX_SUMMARY_CHUNKS:
-        chunks = [chunks[i * total // MAX_SUMMARY_CHUNKS] for i in range(MAX_SUMMARY_CHUNKS)]
+        chunks = store.sample(chunks, MAX_SUMMARY_CHUNKS)
         note = (
             f"\nThe passages are an even sample of {len(chunks)} out of {total} sections. "
             "Mention that the summary is based on a sample.\n"
@@ -295,11 +297,17 @@ def verify(state: State) -> dict:
     )
     if result is None:
         return {"grounded": "unchecked", "steps": _step("verify", "Could not check the answer")}
+    followups = _clean_queries(result.followups, 3)
     if not result.unsupported:
-        return {"grounded": "yes", "steps": _step("verify", "Checked against the sources")}
+        return {
+            "grounded": "yes",
+            "followups": followups,
+            "steps": _step("verify", "Checked against the sources"),
+        }
     problem = "; ".join(result.unsupported)
     return {
         "grounded": "no",
+        "followups": followups,
         "feedback": problem,
         "regenerations": state["regenerations"] + 1,
         "steps": _step("verify", "Found unsupported claims", problem),
@@ -424,4 +432,5 @@ def run_agent(
         "sources": cited_sources(result["answer"], result["documents"]),
         "steps": steps,
         "grounded": result["grounded"],
+        "followups": result.get("followups", []),
     }

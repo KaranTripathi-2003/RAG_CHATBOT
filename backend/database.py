@@ -45,6 +45,8 @@ class Document(Base):
     name = Column(String, nullable=False)
     kind = Column(String, nullable=False)  # "file" or "url"
     chunks = Column(Integer, default=0)
+    summary = Column(Text)  # written by the model when first asked for
+    questions = Column(JSON)  # suggested by the model
     created_at = Column(DateTime, default=utcnow)
 
 
@@ -73,18 +75,29 @@ class ChatMessage(Base):
     sources = Column(JSON)  # cited passages
     steps = Column(JSON)  # what the agent did
     grounded = Column(String)  # "yes", "no" or "unchecked"
+    followups = Column(JSON)  # questions to suggest next
     timestamp = Column(DateTime, default=utcnow)
     session = relationship("ChatSession", back_populates="messages")
+
+
+# Columns added since the first version.
+NEW_COLUMNS = {
+    "chat_messages": {
+        "sources": "JSON", "steps": "JSON", "grounded": "VARCHAR", "followups": "JSON",
+    },
+    "documents": {"summary": "TEXT", "questions": "JSON"},
+}
 
 
 def init_db() -> None:
     Base.metadata.create_all(bind=engine)
     # create_all never alters existing tables, so add columns newer than the user's database.
-    existing = {c["name"] for c in inspect(engine).get_columns("chat_messages")}
     with engine.begin() as conn:
-        for name, sql_type in (("sources", "JSON"), ("steps", "JSON"), ("grounded", "VARCHAR")):
-            if name not in existing:
-                conn.execute(text(f"ALTER TABLE chat_messages ADD COLUMN {name} {sql_type}"))
+        for table, columns in NEW_COLUMNS.items():
+            existing = {c["name"] for c in inspect(conn).get_columns(table)}
+            for name, sql_type in columns.items():
+                if name not in existing:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))
 
 
 init_db()

@@ -28,7 +28,7 @@ function mockApi(routes: Record<string, () => Response>) {
     "GET /auth/me": () => Response.json({ id: 1, username: "sam", email: "s@x.io" }),
     "GET /health": () => Response.json({ llm_configured: true, web_search: true }),
     "GET /sessions": () => Response.json([]),
-    "GET /documents": () => Response.json([{ doc_id: "d1", name: "bio.pdf", kind: "file", chunks: 3 }]),
+    "GET /documents": () => Response.json([{ doc_id: "d1", name: "bio.pdf", kind: "file", chunks: 3, summary: null, questions: [] }]),
     "POST /sessions/create": () => Response.json({ session_id: "s1", title: "New Chat" }),
     "GET /sessions/s1/messages": () => Response.json([]),
   };
@@ -67,7 +67,7 @@ test("only real citations become buttons, and images are never loaded", async ()
       onSourceOpened={onSourceOpened}
       message={{
         role: "assistant", content: "ATP [1][9] and `a[1]` ![x](http://evil.test/a.png)",
-        sources: [source], steps: [], grounded: "yes",
+        sources: [source], steps: [], grounded: "yes", followups: [],
       }}
     />,
   );
@@ -102,7 +102,7 @@ test("chats are grouped by local day", () => {
 
 test("an unsupported answer shows a warning", () => {
   render(
-    <Answer onSourceOpened={() => {}} message={{ role: "assistant", content: "Hm", sources: [], steps: [], grounded: "no" }} />,
+    <Answer onSourceOpened={() => {}} message={{ role: "assistant", content: "Hm", sources: [], steps: [], grounded: "no", followups: [] }} />,
   );
   expect(screen.getByText(/may not be supported/)).toBeTruthy();
 });
@@ -116,7 +116,7 @@ test("asks a question in a new chat and shows the corrected answer with its step
         { type: "token", text: "wrong draft" },
         { type: "reset" },
         { type: "token", text: "Mito" },
-        { type: "final", answer: "Mitochondria [1].", sources: [source], steps: [step], grounded: "yes" },
+        { type: "final", answer: "Mitochondria [1].", sources: [source], steps: [step], grounded: "yes", followups: ["What uses ATP?"] },
       ]), 7)),
   });
   render(<App />);
@@ -255,4 +255,33 @@ test("someone who already has chats is not treated as new", async () => {
   render(<App />);
   await screen.findByText("Old chat");
   expect(screen.queryByText("New here?")).toBeNull();
+});
+
+test("a new document introduces itself, and its questions can be asked", async () => {
+  let doc = { doc_id: "d1", name: "bio.pdf", kind: "file", chunks: 3, summary: null as string | null, questions: [] as string[] };
+  const mock = mockApi({
+    "GET /documents": () => Response.json([doc]),
+    "POST /ingest": () => Response.json({ doc_id: "d1" }),
+    "POST /documents/d1/overview": () => {
+      doc = { ...doc, summary: "How cells get energy.", questions: ["What makes ATP?"] };
+      return Response.json({});
+    },
+    "POST /query/stream": () => new Response(streamOf(sse([
+      { type: "final", answer: "Mitochondria.", sources: [], steps: [], grounded: "yes", followups: ["What uses ATP?"] },
+    ]), 50)),
+  });
+  render(<App />);
+  await userEvent.upload(await screen.findByLabelText("Choose files to upload"), new File(["x"], "bio.pdf"));
+  await screen.findByText("How cells get energy.");
+  // Offered in the panel and on the empty chat.
+  const offers = screen.getAllByRole("button", { name: "What makes ATP?" });
+  expect(offers).toHaveLength(2);
+  await userEvent.click(offers[1]);
+
+  await userEvent.click(await screen.findByRole("button", { name: "What uses ATP?" }));
+  await waitFor(() => {
+    const asked = mock.mock.calls.filter(([url]) => url === "/api/query/stream");
+    expect(asked.map(([, init]) => JSON.parse(init!.body as string).question))
+      .toEqual(["What makes ATP?", "What uses ATP?"]);
+  });
 });

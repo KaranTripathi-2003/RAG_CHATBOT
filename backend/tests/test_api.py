@@ -139,3 +139,28 @@ def test_database_from_the_first_version_is_upgraded(tmp_path):
             env={**os.environ, "DATA_DIR": str(tmp_path)}, capture_output=True, text=True, check=False,
         )
         assert result.stdout.strip() == "old message None", result.stderr
+
+
+def test_overview_is_written_once_and_kept(client, new_client, model):
+    doc_id = upload(client).json()["doc_id"]
+    model.script({"summary": "How cells get energy.", "questions": ["What makes ATP?", " "]})
+    for _ in range(2):  # the second time must not call the model
+        reply = client.post(f"/api/documents/{doc_id}/overview").json()
+        assert reply == {"summary": "How cells get energy.", "questions": ["What makes ATP?"]}
+    assert "Mitochondria make ATP." in model.prompts[0]
+    assert client.get("/api/documents").json()[0]["summary"] == "How cells get energy."
+    assert new_client().post(f"/api/documents/{doc_id}/overview").status_code == 404
+
+    other = upload(client, "b.txt").json()["doc_id"]
+    model.script("no json", "no json")
+    assert client.post(f"/api/documents/{other}/overview").status_code == 502
+
+
+def test_followups_are_saved_with_the_answer(client, model):
+    upload(client)
+    session = new_session(client)
+    model.script(*ANSWER[:3], {"unsupported": [], "followups": ["What uses ATP?"]})
+    body = client.post("/api/query", json={"question": "What?", "session_id": session}).json()
+    assert body["followups"] == ["What uses ATP?"]
+    messages = client.get(f"/api/sessions/{session}/messages").json()
+    assert messages[1]["followups"] == ["What uses ATP?"]

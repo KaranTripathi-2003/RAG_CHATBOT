@@ -192,5 +192,24 @@ simple inferences, headings, and saying that information is missing are fine.
 
 Quote each unsupported claim from the answer. Use an empty list if there are none.
 
+Then suggest 2 or 3 short questions the user is likely to ask next. Each must be answered by the
+passages, not already answered above, complete on its own, and in the language of the answer.
+
 Reply with JSON only:
-{{"unsupported": ["..."]}}"""
+{{"unsupported": ["..."], "followups": ["..."]}}"""
+
+
+def overview(docs: list[Document]) -> str:
+    return f"""Introduce a document to someone who has just added it. {UNTRUSTED}
+
+Passages, spread across the document:
+{format_passages(docs)}
+
+Write, in the language of the document:
+- "summary": what it is and what it covers, in 2 short sentences. Name the specific subject, and do
+  not start with "This document".
+- "questions": 3 different questions a reader would want answered, which these passages answer.
+  Each must be under 12 words and name its topic, so that it makes sense on its own.
+
+Reply with JSON only:
+{{"summary": "...", "questions": ["...", "...", "..."]}}"""

@@ -1,4 +1,4 @@
-import { ArrowUp, Files, Globe, ListTree, Mic, Scale, Square, UploadCloud } from "lucide-react";
+import { ArrowUp, Files, Globe, ListTree, MessageCircleQuestion, Mic, Scale, Square, UploadCloud } from "lucide-react";
 import { useEffect, useRef, type SubmitEvent } from "react";
 import type { Message } from "./api";
 import { Answer, LiveAnswer } from "./Answer";
@@ -14,6 +14,7 @@ type Props = {
   error: string;
   notice: string;
   hasDocs: boolean;
+  starters: string[]; // questions written for the user's own documents
   scopeCount: number;
   webAvailable: boolean;
   allowWeb: boolean;
@@ -60,6 +61,9 @@ export function Chat(props: Props) {
     send(question);
   }
 
+  const suggestions = props.starters.length
+    ? props.starters.map((text) => ({ icon: MessageCircleQuestion, text }))
+    : SUGGESTIONS;
   const empty = messages?.length === 0 && !pending;
   return (
     <main className="chat">
@@ -84,7 +88,7 @@ export function Chat(props: Props) {
               </p>
               {props.hasDocs ? (
                 <div className="suggestions">
-                  {SUGGESTIONS.map(({ icon: Icon, text }) => (
+                  {suggestions.map(({ icon: Icon, text }) => (
                     <button key={text} onClick={() => send(text)}><Icon size={18} aria-hidden /> {text}</button>
                   ))}
                 </div>
@@ -98,7 +102,14 @@ export function Chat(props: Props) {
           {messages?.map((m, i) =>
             m.role === "user"
               ? <div key={i} className="question">{m.content}</div>
-              : <Answer key={i} message={m} onSourceOpened={props.onSourceOpened} />,
+              : (
+                <Answer
+                  key={i}
+                  message={m}
+                  onSourceOpened={props.onSourceOpened}
+                  onAsk={i === messages.length - 1 && !pending ? send : undefined}
+                />
+              ),
           )}
           {pending && (
             <>
