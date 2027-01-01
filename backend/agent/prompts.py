@@ -29,8 +29,13 @@ def format_passages(docs: list[Document]) -> str:
     return "\n\n".join(parts)
 
 
+def numbered_documents(documents: list[dict]) -> str:
+    return "\n".join(
+        f"{i}. {d['name']}" for i, d in enumerate(documents[:50], start=1)
+    ) or "(none)"
+
+
 def plan(question: str, history: list[dict], documents: list[dict], allow_web: bool) -> str:
-    names = "\n".join(f"{i}. {d['name']}" for i, d in enumerate(documents[:50], start=1))
     web = (
         '- "web": needs current or public information that the documents would not contain\n'
         if allow_web else ""
@@ -38,7 +43,7 @@ def plan(question: str, history: list[dict], documents: list[dict], allow_web: b
     return f"""You plan how a document assistant answers a question. {today()}
 
 The user's documents:
-{names or "(none)"}
+{numbered_documents(documents)}
 
 Conversation so far:
 {format_history(history)}
@@ -153,6 +158,8 @@ What you can do:
 - Answer questions from their documents, with numbered citations that open the passage used
 - Summarize or compare documents, and explain things in the format or language they ask for
 - Read PDF, Word, text, Markdown and CSV files, and web pages added by link
+- Research bigger questions in several steps and write a report, when they turn on "Research" under
+  the question box
 - Search the web when they turn on "Web search" under the question box (now {"on" if allow_web else "off"})
 - Search only some documents, when they tick those in the Documents panel
 - Take spoken questions with the microphone button, and read answers aloud with Listen
@@ -213,3 +220,79 @@ Write, in the language of the document:
 
 Reply with JSON only:
 {{"summary": "...", "questions": ["...", "...", "..."]}}"""
+
+
+RESEARCH_TASKS = """Give each one as:
+- "question": a specific question, complete on its own, in the language of the documents
+- "query": a short search for it, using the words a document would use
+- "documents": the numbers of the documents to search, or an empty list for all. To compare
+  documents, ask about one document at a time."""
+
+
+def outline(question: str, history: list[dict], documents: list[dict], limit: int) -> str:
+    return f"""You plan research for a report. {today()}
+
+The user's documents:
+{numbered_documents(documents)}
+
+Conversation so far:
+{format_history(history)}
+
+Latest request: {question}
+
+Split the request into 2 to {limit} research questions that together cover it without overlapping.
+{RESEARCH_TASKS}
+
+Also write the request itself so that it is complete on its own, keeping every instruction about
+length, format and language. If it is only small talk or about you, the assistant, use an empty list
+of tasks.
+
+Reply with JSON only:
+{{"question": "...", "tasks": [{{"question": "...", "query": "...", "documents": []}}]}}"""
+
+
+def review(
+    question: str, findings: list[dict], docs: list[Document], documents: list[dict], limit: int
+) -> str:
+    done = "\n".join(
+        f"- {f['question']} ({'answered' if f['answered'] else 'nothing found'})" for f in findings
+    )
+    notes = "\n".join(f"- {' '.join(d.page_content[:300].split())}" for d in docs)
+    return f"""You review research before a report is written. {UNTRUSTED}
+
+The request: {question}
+
+The user's documents:
+{numbered_documents(documents)}
+
+Researched so far:
+{done}
+
+Start of each passage found:
+{notes or "(nothing)"}
+
+What does the report still need? Look for parts of the request nobody researched, questions that
+found nothing and deserve a search in different words, and leads in the passages that matter to the
+request. List at most {limit}. Use an empty list if the research is good enough, which it often is.
+{RESEARCH_TASKS}
+
+Reply with JSON only:
+{{"tasks": [{{"question": "...", "query": "...", "documents": []}}]}}"""
+
+
+def report_note(findings: list[dict]) -> str:
+    questions = "\n".join(f"- {f['question']}" for f in findings if f["answered"])
+    missing = "; ".join(f["question"] for f in findings if not f["answered"])
+    gaps = (
+        f"- End with a short section on what the documents do not say about: {missing}\n"
+        if missing else ""
+    )
+    return f"""
+This answer is a research report. Unless the user asked for another length or format, write more
+fully than usual:
+- Open with the main finding in 2 or 3 sentences, without a heading.
+- Then write sections with short headings that say what was found. Connect findings from different
+  passages, and point out where they disagree. Use a table to compare things.
+{gaps}Cover these researched questions, in an order that suits the reader:
+{questions}
+"""

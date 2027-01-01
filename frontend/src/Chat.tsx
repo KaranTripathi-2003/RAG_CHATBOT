@@ -1,4 +1,4 @@
-import { ArrowUp, Files, Globe, ListTree, MessageCircleQuestion, Mic, Scale, Square, UploadCloud } from "lucide-react";
+import { ArrowUp, Files, Globe, ListTree, MessageCircleQuestion, Mic, Scale, Square, Telescope, UploadCloud } from "lucide-react";
 import { useEffect, useRef, type SubmitEvent } from "react";
 import type { Message } from "./api";
 import { Answer, LiveAnswer } from "./Answer";
@@ -19,6 +19,8 @@ type Props = {
   webAvailable: boolean;
   allowWeb: boolean;
   setAllowWeb: (on: boolean) => void;
+  deep: boolean;
+  setDeep: (on: boolean) => void;
   openDocuments: () => void;
   onSourceOpened: () => void;
 };
@@ -126,7 +128,9 @@ export function Chat(props: Props) {
           <textarea
             id="question"
             aria-label="Your question"
-            placeholder={voice.listening ? "Listening. Speak your question" : "Ask a question about your documents"}
+            placeholder={voice.listening
+              ? "Listening. Speak your question"
+              : props.deep ? "What should I research and write a report on?" : "Ask a question about your documents"}
             rows={1}
             maxLength={MAX_QUESTION}
             value={draft}
@@ -153,12 +157,23 @@ export function Chat(props: Props) {
                 type="button"
                 className="tool"
                 aria-pressed={props.allowWeb}
-                title="When on, questions may be sent to a public search engine"
+                aria-label="Web search"
+                title={`Web search is ${props.allowWeb ? "on" : "off"}. When on, questions may be sent to a public search engine.`}
                 onClick={() => props.setAllowWeb(!props.allowWeb)}
               >
-                <Globe size={16} aria-hidden /> Web search {props.allowWeb ? "on" : "off"}
+                <Globe size={16} aria-hidden /> <span>Web search</span>
               </button>
             )}
+            <button
+              type="button"
+              className="tool"
+              aria-pressed={props.deep}
+              aria-label="Research"
+              title="Research the next question in several steps and write a report. Takes a minute or two."
+              onClick={() => props.setDeep(!props.deep)}
+            >
+              <Telescope size={16} aria-hidden /> <span>Research</span>
+            </button>
             <span className="spacer" />
             {voice.supported && (
               <button

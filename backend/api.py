@@ -87,6 +87,7 @@ class QueryRequest(BaseModel):
     session_id: str
     doc_ids: list[str] | None = None  # limit the search to these documents
     allow_web: bool = False  # let the agent send the question to a web search engine
+    deep: bool = False  # research in several steps and write a report
 
 
 class QueryResponse(BaseModel):
@@ -335,7 +336,8 @@ def answer_events(request: QueryRequest, user_id: str) -> Iterator[dict]:
         db.rollback()  # do not hold a read transaction open while the model works
 
         for event in run_agent(
-            request.question, user_id, library, history, request.doc_ids, request.allow_web
+            request.question, user_id, library, history, request.doc_ids, request.allow_web,
+            request.deep,
         ):
             if event["type"] == "final":
                 session = get_session(request.session_id, user_id, db)

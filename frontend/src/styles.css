@@ -305,7 +305,8 @@ details[open] > summary svg { transform: rotate(90deg); }
 .tool { white-space: nowrap; }
 @media (max-width: 759px) {
   .composer-bar { gap: 2px; }
-  .tool { gap: 5px; padding: 0 6px; min-width: 0; overflow: hidden; }
+  .tool { gap: 5px; padding: 0 9px; min-width: 0; overflow: hidden; }
+  .tool[aria-pressed="false"] span { display: none; }
 }
 
 /* The two panel tabs share the header equally */

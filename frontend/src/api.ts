@@ -113,7 +113,7 @@ export async function* readEvents(body: ReadableStream<Uint8Array>): AsyncGenera
 }
 
 export async function* ask(
-  query: { question: string; session_id: string; doc_ids: string[] | null; allow_web: boolean },
+  query: { question: string; session_id: string; doc_ids: string[] | null; allow_web: boolean; deep: boolean },
   signal: AbortSignal,
 ): AsyncGenerator<AgentEvent> {
   const response = await request("/query/stream", {

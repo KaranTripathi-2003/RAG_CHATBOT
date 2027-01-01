@@ -234,3 +234,36 @@ def test_parse_json_skips_text_around_the_object():
     reply = 'Given {x}, I say:\n```json\n{"parts": [{"part": "a", "passages": [1]}]}\n```'
     assert parse_json(reply, graph.Grade) == graph.Grade.model_validate(graded(a=[1]))
     assert parse_json("no json", graph.Grade) is None
+
+
+def task(question, query, *documents):
+    return {"question": question, "query": query, "documents": list(documents)}
+
+
+def test_deep_research_covers_each_question_then_fills_gaps(model, library):
+    model.script(
+        {"question": "full request", "tasks": [task("Energy?", "ATP", 1), task("War?", "aliens", 2)]},
+        GOOD, NONE, {"tasks": [task("Treaty?", "treaty signed", 2)]}, GOOD, "Report [1][2].", OK,
+    )
+    final, nodes, _ = ask("Compare everything", library, deep=True)
+    assert nodes == [
+        "outline", "investigate", "investigate", "review", "investigate", "generate", "verify",
+    ]
+    assert "Mitochondria" in model.prompts[1] and "treaty" not in model.prompts[1]  # only its document
+    assert "- War? (nothing found)" in model.prompts[3]
+    assert "what the documents do not say about: War?" in model.prompts[5]
+    assert [s["source"] for s in final["sources"]] == ["bio.txt", "history.txt"]
+
+
+def test_deep_research_uses_the_web_only_for_what_documents_lack(model, library, web):
+    model.script({"tasks": [task("Energy?", "ATP"), task("Rain?", "rain")]},
+                 GOOD, NONE, {"tasks": []}, "Report [1][2].", OK)
+    final, _, _ = ask("?", library, deep=True, allow_web=True)
+    assert web.calls == ["rain"]
+    assert [s["web"] for s in final["sources"]] == [False, True]
+
+
+def test_small_talk_is_not_researched(model, library):
+    model.script({"tasks": []}, plan("chat"), "Hello!")
+    final, _, _ = ask("hi", library, deep=True)
+    assert final["answer"] == "Hello!"

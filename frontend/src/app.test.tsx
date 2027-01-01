@@ -130,7 +130,7 @@ test("asks a question in a new chat and shows the corrected answer with its step
   expect(screen.queryByText(/wrong draft/)).toBeNull();
   const call = mock.mock.calls.find(([url]) => url === "/api/query/stream")!;
   expect(JSON.parse(call[1]!.body as string)).toEqual({
-    question: "What makes ATP?", session_id: "s1", doc_ids: ["d1"], allow_web: false,
+    question: "What makes ATP?", session_id: "s1", doc_ids: ["d1"], allow_web: false, deep: false,
   });
 });
 
@@ -284,4 +284,19 @@ test("a new document introduces itself, and its questions can be asked", async (
     expect(asked.map(([, init]) => JSON.parse(init!.body as string).question))
       .toEqual(["What makes ATP?", "What uses ATP?"]);
   });
+});
+
+test("research is used for one question, then turns itself off", async () => {
+  const mock = mockApi({
+    "POST /query/stream": () => new Response(streamOf(sse([
+      { type: "final", answer: "Report.", sources: [], steps: [], grounded: "yes", followups: [] },
+    ]), 50)),
+  });
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "Research" }));
+  await userEvent.type(screen.getByLabelText("Your question"), "Compare them{Enter}");
+  await screen.findByText("Report.");
+  const sent = mock.mock.calls.find(([url]) => url === "/api/query/stream")![1]!;
+  expect(JSON.parse(sent.body as string).deep).toBe(true);
+  expect(screen.getByRole("button", { name: "Research" }).getAttribute("aria-pressed")).toBe("false");
 });

@@ -36,6 +36,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
   const [scope, setScope] = useState<Set<string>>(new Set());
   const [health, setHealth] = useState<Health | null>(null);
   const [allowWeb, setAllowWeb] = useState(false);
+  const [deep, setDeep] = useState(false);
   const [error, setError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(localStorage.getItem(COLLAPSED_KEY) === "true");
@@ -158,8 +159,9 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
     try {
       let finished = false;
       const query = {
-        question, session_id: key, doc_ids: within.size ? [...within] : null, allow_web: allowWeb,
+        question, session_id: key, doc_ids: within.size ? [...within] : null, allow_web: allowWeb, deep,
       };
+      setDeep(false); // it uses many model calls, so it is chosen for one question at a time
       for await (const event of ask(query, controller.signal)) {
         if (event.type === "step") {
           const { node, title, detail } = event;
@@ -185,6 +187,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
     } catch (e) {
       // The server only saves finished answers, so give the question back to edit or resend.
       setDrafts((old) => ({ ...old, [key]: question }));
+      setDeep(deep);
       if (!controller.signal.aborted) fail(e);
     } finally {
       controllers.current.delete(controller);
@@ -290,6 +293,8 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
           webAvailable={health?.web_search ?? false}
           allowWeb={allowWeb}
           setAllowWeb={setAllowWeb}
+          deep={deep}
+          setDeep={setDeep}
           openDocuments={() => openPanel("documents")}
           onSourceOpened={markSourceOpened}
         />
