@@ -27,7 +27,7 @@ export type Marked = {
   page: number | null;
 };
 export type User = { id: number; username: string; email: string };
-export type Health = { llm_configured: boolean; web_search: boolean };
+export type Health = { llm_configured: boolean; web_search: boolean; max_upload_mb: number };
 
 export type AgentEvent =
   | ({ type: "step" } & Step)

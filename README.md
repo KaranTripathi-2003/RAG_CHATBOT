@@ -150,6 +150,7 @@ All settings are listed in [`.env.example`](.env.example) and [`backend/config.p
 
 ## Limits
 
+- Files can be up to 25 MB each, which `MAX_UPLOAD_MB` changes, and web pages up to 5 MB.
 - Scanned PDFs have no text to read. Run OCR on them first.
 - Summaries of long documents use an even sample of sections, and the answer says so.
 - A typical question takes four model calls, two to each model. Groq accounts limited to 100 requests
