@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from langchain_core import exceptions as model_errors
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -520,6 +521,20 @@ def describe_error(error: Exception) -> tuple[int, str]:
     if isinstance(error, HTTPException):
         return error.status_code, error.detail
     logger.error("Query failed", exc_info=error)
+    # Google reports a wrong key as an invalid request, so its wording has to be checked.
+    if isinstance(error, (
+        model_errors.ModelAuthenticationError, model_errors.ModelPermissionDeniedError,
+    )) or (isinstance(error, model_errors.ModelInvalidRequestError) and "API key" in str(error)):
+        return 503, "The server's GOOGLE_API_KEY was rejected by Google."
+    if isinstance(error, model_errors.ModelNotFoundError):
+        return 503, "Google does not offer the model set on the server. Check LLM_MODEL."
+    if isinstance(error, model_errors.ModelRateLimitError):
+        return 429, (
+            "The Gemini rate limit was reached. Try again in a minute. If it keeps happening, "
+            "today's free requests are used up."
+        )
+    if isinstance(error, model_errors.ModelError):
+        return 502, "The language model is unavailable right now. Try again shortly."
     if isinstance(error, groq.AuthenticationError):
         return 503, "The server's GROQ_API_KEY was rejected by Groq."
     if isinstance(error, groq.RateLimitError):
@@ -531,8 +546,8 @@ def describe_error(error: Exception) -> tuple[int, str]:
 
 
 def check_model() -> None:
-    if not config.GROQ_API_KEY:
-        raise HTTPException(503, "GROQ_API_KEY is not set on the server. See the README.")
+    if not config.LLM_API_KEY:
+        raise HTTPException(503, "No GOOGLE_API_KEY or GROQ_API_KEY is set on the server. See the README.")
 
 
 def check_query(request: QueryRequest, user_id: str, db: Session) -> None:
@@ -579,7 +594,7 @@ def query_stream(
 def health():
     return {
         "status": "ok",
-        "llm_configured": bool(config.GROQ_API_KEY),
+        "llm_configured": bool(config.LLM_API_KEY),
         "web_search": config.WEB_SEARCH_ENABLED,
         "max_upload_mb": config.MAX_UPLOAD_MB,
     }

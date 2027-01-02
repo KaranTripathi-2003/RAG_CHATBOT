@@ -6,6 +6,9 @@ import tempfile
 # Must be set before any app module is imported, so tests never touch real data.
 os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="ask-my-notes-test-")
 os.environ["GROQ_API_KEY"] = "test-key"
+# Empty values stop a real .env file from choosing the provider or model during tests.
+os.environ["GOOGLE_API_KEY"] = os.environ["GEMINI_API_KEY"] = ""
+os.environ["LLM_MODEL"] = os.environ["FAST_LLM_MODEL"] = ""
 os.environ["SECRET_KEY"] = "test-secret-key-that-is-long-enough"
 os.environ["WEB_SEARCH_ENABLED"] = "true"
 os.environ["ANONYMIZED_TELEMETRY"] = "False"

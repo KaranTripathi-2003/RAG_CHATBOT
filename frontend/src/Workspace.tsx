@@ -299,7 +299,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
           send={askNow}
           error={error}
           notice={health && !health.llm_configured
-            ? "The server has no GROQ_API_KEY, so it can't answer yet. See the README."
+            ? "The server has no AI model key, so it can't answer yet. See the README."
             : ""}
           hasDocs={docs.length > 0}
           starters={starters}

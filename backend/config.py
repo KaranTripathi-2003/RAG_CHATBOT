@@ -46,10 +46,18 @@ CORS_ORIGINS = [
     o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip()
 ]
 
-# Models
+# Models. A Google key selects Gemini, and without one Groq is used.
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY") or ""
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
-LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")  # writes and checks answers
-FAST_LLM_MODEL = os.getenv("FAST_LLM_MODEL", "openai/gpt-oss-20b")  # plans, grades, rewrites searches
+PROVIDER = "gemini" if GOOGLE_API_KEY else "groq"
+LLM_API_KEY = GOOGLE_API_KEY or GROQ_API_KEY
+# Flash-Lite for both by default: free accounts get far fewer requests on the larger Flash models.
+_STRONG, _FAST = {
+    "gemini": ("gemini-3.5-flash-lite", "gemini-3.5-flash-lite"),
+    "groq": ("openai/gpt-oss-120b", "openai/gpt-oss-20b"),
+}[PROVIDER]
+LLM_MODEL = os.getenv("LLM_MODEL") or _STRONG  # writes and checks answers
+FAST_LLM_MODEL = os.getenv("FAST_LLM_MODEL") or _FAST  # plans, grades, rewrites searches
 EMBED_MODEL = os.getenv("EMBED_MODEL", "all-MiniLM-L6-v2")
 
 # Ingestion

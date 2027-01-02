@@ -8,9 +8,10 @@ from pathlib import Path
 import groq
 import httpx
 import pytest
+from langchain_core import exceptions as model_errors
 
 import config
-from api import get_memories
+from api import describe_error, get_memories
 from database import DocumentTable, SessionLocal
 
 
@@ -74,7 +75,7 @@ def test_model_errors_are_explained_and_not_saved(client, model):
 
 
 def test_missing_api_key_is_explained(client, monkeypatch):
-    monkeypatch.setattr(config, "GROQ_API_KEY", "")
+    monkeypatch.setattr(config, "LLM_API_KEY", "")
     body = {"question": "What?", "session_id": new_session(client)}
     reply = client.post("/api/query/stream", json=body)
     assert reply.status_code == 503 and "GROQ_API_KEY" in reply.json()["detail"]
@@ -261,3 +262,27 @@ def test_the_stronger_model_takes_over_when_the_fast_one_reaches_its_limit(clien
     model.script(limit, plan, limit, grade, *rest)
     body = {"question": "What?", "session_id": new_session(client)}
     assert client.post("/api/query", json=body).json()["answer"] == "They make ATP [1]."
+
+
+@pytest.mark.parametrize("error, status, words", [
+    (model_errors.ModelRateLimitError("429"), 429, "rate limit"),
+    (model_errors.ModelInvalidRequestError("400 API key not valid"), 503, "GOOGLE_API_KEY"),
+    (model_errors.ModelPermissionDeniedError("403"), 503, "GOOGLE_API_KEY"),
+    (model_errors.ModelNotFoundError("404"), 503, "LLM_MODEL"),
+    (model_errors.ModelTimeoutError("slow"), 502, "unavailable"),
+])
+def test_gemini_errors_are_explained(error, status, words):
+    code, message = describe_error(error)
+    assert code == status and words in message
+
+
+def test_a_google_key_selects_gemini():
+    code = ("from agent import llm; a, b = llm.get_llm(), llm.get_llm(True); "
+            "print(type(a).__name__, a.model, a.thinking_level, b.thinking_level)")
+    result = subprocess.run(
+        [sys.executable, "-c", code], cwd=Path(config.BASE_DIR) / "backend",
+        env={**os.environ, "GOOGLE_API_KEY": "test"}, capture_output=True, text=True, check=False,
+    )
+    assert result.stdout.split() == [
+        "ChatGoogleGenerativeAI", "gemini-3.5-flash-lite", "medium", "minimal",
+    ], result.stderr

@@ -65,7 +65,8 @@ hidden. The microphone only works on `localhost` or over HTTPS.
 ## Run it
 
 You need Python 3.11 or newer (developed on 3.14), Node.js 22 or newer, and a free
-[Groq API key](https://console.groq.com/keys).
+[Gemini API key](https://aistudio.google.com/apikey). A
+[Groq key](https://console.groq.com/keys) works too.
 
 **1. Install**
 
@@ -80,7 +81,8 @@ npm run build
 cd ..
 ```
 
-**2. Add your key.** Copy `.env.example` to `.env` and set `GROQ_API_KEY`.
+**2. Add your key.** Copy `.env.example` to `.env` and set `GOOGLE_API_KEY` for Gemini, or `GROQ_API_KEY` for
+Groq. With both set, Gemini is used.
 
 **3. Start**
 
@@ -137,8 +139,9 @@ All settings are listed in [`.env.example`](.env.example) and [`backend/config.p
 ## Privacy and security
 
 - Each user can only search, list and delete their own documents and chats.
-- Passages relevant to a question, the recent conversation and your saved memories are sent to Groq
-  to write the answer. A sample of each new document is sent when it is added, to write its summary,
+- Passages relevant to a question, the recent conversation and your saved memories are sent to Google
+  (or Groq, if you use a Groq key) to write the answer. On Gemini's free tier, Google may use what
+  is sent to improve its products, so do not add private documents without a paid plan. A sample of each new document is sent when it is added, to write its summary,
   and study mode sends the passages it asks about. Embeddings are computed on your machine.
 - SQL written by the model runs on a temporary copy of the chosen tables, and can only read them.
 - Web search is off until you turn on **Web search**. While it is on, questions may be sent to a
@@ -153,8 +156,9 @@ All settings are listed in [`.env.example`](.env.example) and [`backend/config.p
 - Files can be up to 25 MB each, which `MAX_UPLOAD_MB` changes, and web pages up to 5 MB.
 - Scanned PDFs have no text to read. Run OCR on them first.
 - Summaries of long documents use an even sample of sections, and the answer says so.
-- A typical question takes four model calls, two to each model. Groq accounts limited to 100 requests
-  a day per model can therefore answer about 50 questions a day. Adding a document and starting a
+- A typical question takes four model calls. Free accounts limit requests per minute and per day,
+  and the limits differ by model: see yours in Google AI Studio or the Groq console.
+  Adding a document and starting a
   quiz take one call each, and so does marking an answer.
 - CSV files added before table queries existed need to be added again to be calculated over.
 - Storage is local (SQLite and Chroma), which suits one server process.
