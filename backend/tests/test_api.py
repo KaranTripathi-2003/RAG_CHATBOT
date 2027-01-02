@@ -112,6 +112,7 @@ def test_upload_limits_and_path_traversal(client, monkeypatch):
     assert upload(client, "../../evil.txt").json()["name"] == "evil.txt"
     monkeypatch.setattr(config, "MAX_UPLOAD_MB", 0)
     assert upload(client).status_code == 413
+    assert client.get("/api/health").json()["max_upload_mb"] == 0  # the upload box shows this
 
 
 def test_auth(client):

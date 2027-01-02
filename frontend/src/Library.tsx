@@ -4,6 +4,7 @@ import { api, type Doc } from "./api";
 import { DeleteButton } from "./DeleteButton";
 
 type Props = {
+  maxMb: number | undefined; // the largest file the server accepts, once known
   docs: Doc[];
   scope: Set<string>;
   setScope: (scope: Set<string>) => void;
@@ -12,13 +13,15 @@ type Props = {
   onError: (e: unknown) => void;
 };
 
+const MB = 1024 * 1024;
+
 function DocIcon({ doc }: { doc: Doc }) {
   if (doc.kind === "url") return <Globe size={18} aria-hidden />;
   if (doc.name.toLowerCase().endsWith(".csv")) return <FileSpreadsheet size={18} aria-hidden />;
   return <FileText size={18} aria-hidden />;
 }
 
-export function Library({ docs, scope, setScope, refresh, onAsk, onError }: Props) {
+export function Library({ maxMb, docs, scope, setScope, refresh, onAsk, onError }: Props) {
   const [busy, setBusy] = useState("");
   const [problems, setProblems] = useState<string[]>([]);
   const [url, setUrl] = useState("");
@@ -47,8 +50,13 @@ export function Library({ docs, scope, setScope, refresh, onAsk, onError }: Prop
     else introduce(doc.doc_id);
   }
 
-  async function upload(files: File[]) {
-    const failed: string[] = [];
+  async function upload(chosen: File[]) {
+    // Say so at once, instead of after sending the whole file.
+    const tooBig = (f: File) => maxMb !== undefined && f.size > maxMb * MB;
+    const files = chosen.filter((f) => !tooBig(f));
+    const failed = chosen.filter(tooBig).map(
+      (f) => `${f.name} is ${Math.ceil((f.size / MB) * 10) / 10} MB. Files can be up to ${maxMb} MB each.`,
+    );
     setProblems([]);
     for (const [i, file] of files.entries()) {
       setBusy(`Indexing ${file.name}${files.length > 1 ? ` (${i + 1} of ${files.length})` : ""}`);
@@ -115,7 +123,7 @@ export function Library({ docs, scope, setScope, refresh, onAsk, onError }: Prop
         {busy ? (
           <span role="status">{busy}</span>
         ) : (
-          <span><strong>Choose files</strong> or drop them here<small>PDF, Word, text, Markdown or CSV</small></span>
+          <span><strong>Choose files</strong> or drop them here<small>PDF, Word, text, Markdown or CSV{maxMb !== undefined && `, up to ${maxMb} MB each`}</small></span>
         )}
         <input
           type="file"

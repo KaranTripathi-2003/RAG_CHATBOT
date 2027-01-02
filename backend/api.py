@@ -581,6 +581,7 @@ def health():
         "status": "ok",
         "llm_configured": bool(config.GROQ_API_KEY),
         "web_search": config.WEB_SEARCH_ENABLED,
+        "max_upload_mb": config.MAX_UPLOAD_MB,
     }
 
 

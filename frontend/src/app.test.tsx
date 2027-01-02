@@ -26,7 +26,7 @@ const sse = (events: AgentEvent[]) => events.map((e) => `data: ${JSON.stringify(
 function mockApi(routes: Record<string, () => Response>) {
   const defaults: Record<string, () => Response> = {
     "GET /auth/me": () => Response.json({ id: 1, username: "sam", email: "s@x.io" }),
-    "GET /health": () => Response.json({ llm_configured: true, web_search: true }),
+    "GET /health": () => Response.json({ llm_configured: true, web_search: true, max_upload_mb: 25 }),
     "GET /sessions": () => Response.json([]),
     "GET /documents": () => Response.json([{ doc_id: "d1", name: "bio.pdf", kind: "file", chunks: 3, summary: null, questions: [] }]),
     "POST /sessions/create": () => Response.json({ session_id: "s1", title: "New Chat" }),
@@ -328,4 +328,16 @@ test("a quiz marks answers and asks a missed question again", async () => {
   await screen.findByText("1 of 2 right the first time");
   const sent = mock.mock.calls.filter(([url]) => url.startsWith("/api/study/cards")).map(([, init]) => JSON.parse(init!.body as string));
   expect(sent.map((s) => s.practice)).toEqual([false, false, true]);
+});
+
+test("a file over the limit is refused before uploading, and the others still go", async () => {
+  const mock = mockApi({ "POST /ingest": () => Response.json({ doc_id: "d1" }) });
+  render(<App />);
+  await screen.findByText(/up to 25 MB each/);
+  const big = new File(["x"], "big.pdf");
+  Object.defineProperty(big, "size", { value: 25 * 1024 * 1024 + 1 });
+  await userEvent.upload(screen.getByLabelText("Choose files to upload"), [big, new File(["x"], "ok.pdf")]);
+  expect((await screen.findByRole("alert")).textContent).toBe("big.pdf is 25.1 MB. Files can be up to 25 MB each.");
+  const sent = mock.mock.calls.filter(([url]) => url === "/api/ingest");
+  expect(sent.map(([, init]) => ((init!.body as FormData).get("file") as File).name)).toEqual(["ok.pdf"]);
 });

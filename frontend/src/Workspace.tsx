@@ -333,7 +333,7 @@ export function Workspace({ user, onLogout }: { user: User; onLogout: () => void
           />
         }
       >
-        <Library docs={docs} scope={scope} setScope={setScope} refresh={refreshDocs} onAsk={askNow} onError={fail} />
+        <Library maxMb={health?.max_upload_mb} docs={docs} scope={scope} setScope={setScope} refresh={refreshDocs} onAsk={askNow} onError={fail} />
       </Panel>
     </div>
   );
